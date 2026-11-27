@@ -36,7 +36,7 @@ internal data class UpdateModel<MID : ModelId<out Comparable<*>>, M : Model<MID,
     }
 }
 
-// A model the block read and kept, whose write only moves its stored version on, so it fails if another write did first.
+// A model the block read and kept: its write only moves the stored version on, and fails if another write did first.
 internal data class TouchModel<MID : ModelId<out Comparable<*>>, M : Model<MID, *>>(
     override val model: M,
 ) : ModelChange {

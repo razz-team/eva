@@ -2,6 +2,7 @@ package com.razz.eva.uow.guarded
 
 import com.razz.eva.domain.Department
 import com.razz.eva.domain.Department.Companion.newDepartment
+import com.razz.eva.domain.Department.OrphanedDepartment
 import com.razz.eva.domain.Department.OwnedDepartment
 import com.razz.eva.domain.DepartmentId.Companion.randomDepartmentId
 import com.razz.eva.domain.DeptAggregate
@@ -101,7 +102,9 @@ class TouchSpec : FunSpec({
                 moved
             val created = newDepartment("Fresh", randomEmployeeId(), 1, BUBALEH)
             val afterAdd = after { adding(created) }
-            val stored = OwnedDepartment(created.id(), "Fresh", checkNotNull(created.boss), 1, BUBALEH, persistentState(V1, null))
+            val stored = OwnedDepartment(
+                created.id(), "Fresh", checkNotNull(created.boss), 1, BUBALEH, persistentState(V1, null),
+            )
             afterAdd.touching(stored)
             afterAdd.modelChangesToPersist.single().shouldBeInstanceOf<AddModel<*, *>>().model shouldBeSameInstanceAs
                 created
@@ -250,6 +253,52 @@ class TouchSpec : FunSpec({
                     touch(owner)
                 }.firstAttempt(noAttempt, TestPrincipal) { EmployeeParams(proven(proof(x)) { x }) }
             }.message shouldStartWith "Touching registers ${owner.id().stringValue()}, which owns the changed model"
+        }
+    }
+
+    context("the version a chain must write each model at: the one its id was first registered at") {
+        test("a later block that updates a touched model at another version holds a change at another version") {
+            val x = employee()
+            val later = after { touching(x) }
+            later.updating(at(2, x).mutating { changeDepartment(away) })
+            later.changesAtAnotherVersion().single().id shouldBe x.id()
+        }
+        test("the same at the touched version holds none") {
+            val x = employee()
+            val later = after { touching(x) }
+            later.updating(x.mutating { changeDepartment(away) })
+            later.changesAtAnotherVersion() shouldBe listOf()
+        }
+        test("a third block that extends the change again keeps the first version") {
+            val dept = department("Touched")
+            val second = after { touching(dept) }
+            val reread = OrphanedDepartment(
+                dept.id(), dept.name, dept.headcount, dept.ration, persistentState(version(2), null),
+            )
+            second.updating(reread.mutating { rename("Second") })
+            second.withResult(Unit, null, PersistOrder.Registration)
+            val third = ChangesAccumulator.seededFrom(second.handOff(), "Third")
+            val held = third.changeFor(dept.id())?.model as OrphanedDepartment
+            third.updating(held.mutating { rename("Third") })
+            third.changesAtAnotherVersion().single().model.shouldBeInstanceOf<OrphanedDepartment>().name shouldBe
+                "Third"
+        }
+        test("a model an earlier block's aggregate owns counts from its first registration too") {
+            val x = employee()
+            val later = after { claimingUnchanged(owning(x)) }
+            later.updating(at(2, x).mutating { changeDepartment(away) })
+            later.changesAtAnotherVersion().single().id shouldBe x.id()
+        }
+        test("a composed child's first registration reaches its parent through the merge") {
+            val x = employee()
+            val parent = ChangesAccumulator()
+            val child = ChangesAccumulator.seededFrom(parent.handOff(), "Child")
+            child.touching(x)
+            parent.merging("Child", child.withResult(Unit, null, PersistOrder.Registration))
+            parent.withResult(Unit, null, PersistOrder.Registration)
+            val later = ChangesAccumulator.seededFrom(parent.handOff(), "Later")
+            later.updating(at(2, x).mutating { changeDepartment(away) })
+            later.changesAtAnotherVersion().single().id shouldBe x.id()
         }
     }
 })

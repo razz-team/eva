@@ -1,6 +1,7 @@
 package com.razz.eva.uow.guarded
 
 import com.razz.eva.domain.Model
+import com.razz.eva.domain.ModelId
 import com.razz.eva.uow.InstantiationContext
 import kotlinx.serialization.KSerializer
 import kotlinx.serialization.Serializable
@@ -48,6 +49,11 @@ class Proven<out PF : Proof<*, *>, M : Model<*, *>> private constructor(
     internal fun belongsTo(attempt: InstantiationContext?): Boolean = attempt === context
 
     val targetId: String = target.id().stringValue()
+
+    // a function, so a params serializer that writes bean properties leaves it out of the audit row
+    private val targetModel: ModelId<out Comparable<*>> = target.id()
+
+    internal fun targetModelId(): ModelId<out Comparable<*>> = targetModel
 
     companion object {
 

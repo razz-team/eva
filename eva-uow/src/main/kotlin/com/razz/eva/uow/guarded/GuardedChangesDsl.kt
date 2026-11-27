@@ -64,6 +64,7 @@ class GuardedChangesDsl<PF : Proof<*, *>> internal constructor(
 
     fun <MID, E, M> update(model: M): M
         where M : Model<MID, E>, E : ModelEvent<MID>, MID : ModelId<out Comparable<*>> {
+        checkNotLocked(model.id())
         checkMayUpdate(model)
         checkOwnedModels(model)
         dsl.update(model)
@@ -80,6 +81,7 @@ class GuardedChangesDsl<PF : Proof<*, *>> internal constructor(
     fun <MID, E, M, R> update(model: M, mutate: context(Witness<MID>) M.() -> R): R
         where M : Model<MID, E>, R : Model<MID, E>, E : ModelEvent<MID>, MID : ModelId<out Comparable<*>> {
         contract { callsInPlace(mutate, EXACTLY_ONCE) }
+        checkNotLocked(model.id())
         checkMayUpdate(model)
         return dsl.update(model) {
             mutate().also { mutated ->
@@ -87,6 +89,11 @@ class GuardedChangesDsl<PF : Proof<*, *>> internal constructor(
                 checkOwnedModels(mutated)
             }
         }
+    }
+
+    // A chain writes a guarded model in the unit that changed it; the accumulator holds the rule, this names it early.
+    private fun checkNotLocked(modelId: ModelId<out Comparable<*>>) {
+        if (dsl.changes.isLocked(modelId)) throw ChainOverlapException(uowName, modelId)
     }
 
     // update accepts a model the block read with model(), at the version model() returned, or one of an unguarded
@@ -125,6 +132,7 @@ class GuardedChangesDsl<PF : Proof<*, *>> internal constructor(
                 "run. Build them in the params lambda of the execute call that runs this unit of work. In a " +
                 "spec, run it with `{ ctx -> MyUow(ctx, ...) }.firstAttempt(principal) { params }`"
         }
+        checkNotLocked(targetModelId())
         readOrNull()?.let { earlier ->
             check(read[earlier.id()] === this) {
                 "$uowName: another block already read the Proven for ${earlier.id().stringValue()}. Build the " +
@@ -142,6 +150,7 @@ class GuardedChangesDsl<PF : Proof<*, *>> internal constructor(
 
     fun <MID, E, M> notChanged(model: M): M
         where M : Model<MID, E>, E : ModelEvent<MID>, MID : ModelId<out Comparable<*>> {
+        checkNotLocked(model.id())
         checkReadVersion(model)
         checkOwnedModels(model)
         dsl.notChanged(model)
@@ -155,6 +164,7 @@ class GuardedChangesDsl<PF : Proof<*, *>> internal constructor(
      */
     fun <MID, E, M> touch(model: M): M
         where M : Model<MID, E>, E : ModelEvent<MID>, MID : ModelId<out Comparable<*>> {
+        checkNotLocked(model.id())
         checkMayUpdate(model)
         checkOwnedModels(model)
         dsl.touch(model)
@@ -204,11 +214,13 @@ class GuardedChangesDsl<PF : Proof<*, *>> internal constructor(
     }
 
     // Registering an aggregate registers the models it owns. A changed one of a guarded type must have been read
-    // with model() at that version. A new one is allowed, as add allows every new model. modelsIn lists [model] first,
-    // then the models it owns.
+    // with model() at that version. A new one is allowed, as add allows every new model. None, clean ones included,
+    // may be one an earlier unit of a chain changed. modelsIn lists [model] first, then the models it owns.
     private fun checkOwnedModels(model: Model<*, *>) {
-        modelsIn(model).drop(1)
-            .filter { it.isDirty() && !it.isNew() && guarding.canBeGuarded(it::class) }
+        val guarded = modelsIn(model).drop(1).filter { guarding.canBeGuarded(it::class) }
+        guarded.forEach { checkNotLocked(it.id()) }
+        guarded
+            .filter { it.isDirty() && !it.isNew() }
             .forEach { owned ->
                 check(checkReadVersion(owned)) {
                     "$uowName registers ${model.id().stringValue()}, which owns the changed model " +

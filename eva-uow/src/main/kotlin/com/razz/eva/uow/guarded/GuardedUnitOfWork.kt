@@ -76,5 +76,8 @@ abstract class GuardedUnitOfWork<P, PF, PARAMS, RESULT>(
         }
     }
 
+    /** The guarded model types, for a chain: its units share one [Guarding], which picks what each step locks. */
+    internal fun guarding(): Guarding = guarding
+
     private fun label() = name().ifEmpty { "A guarded unit of work" }
 }

@@ -8,6 +8,8 @@ import com.razz.eva.domain.Model
 import com.razz.eva.domain.UpdatableEntity
 import com.razz.eva.domain.ModelEvent
 import com.razz.eva.domain.ModelId
+import com.razz.eva.domain.Version
+import com.razz.eva.uow.guarded.ChainOverlapException
 import kotlin.reflect.KClass
 
 abstract class Changes<R> {
@@ -78,8 +80,14 @@ internal class ChangesAccumulator private constructor(
     private var modelChanges: LinkedHashMap<ModelId<out Comparable<*>>, ModelChange>,
     private var entityChanges: ArrayList<EntityChange>,
     private val seed: HandOff?,
+    private var firstVersions: HashMap<ModelId<out Comparable<*>>, Version>,
+    private val uowName: String,
 ) {
-    internal constructor() : this(LinkedHashMap(), ArrayList(), null)
+    internal constructor() : this(LinkedHashMap(), ArrayList(), null, HashMap(), "")
+
+    // The guarded models an earlier unit of a chain changed, each as the instance it was locked as. This block, and
+    // every block started from it, registers none of them.
+    private val locks: Map<ModelId<out Comparable<*>>, Model<*, *>> = seed?.locks ?: mapOf()
 
     private var ownIds: HashSet<ModelId<out Comparable<*>>>? = if (seed == null) null else HashSet()
 
@@ -108,6 +116,22 @@ internal class ChangesAccumulator private constructor(
 
     private fun isInherited(modelId: ModelId<out Comparable<*>>) =
         ownIds.let { own -> own != null && modelId in modelChanges && modelId !in own }
+
+    internal fun isLocked(modelId: ModelId<out Comparable<*>>): Boolean = modelId in locks
+
+    private fun checkNotLocked(modelId: ModelId<out Comparable<*>>) {
+        if (isLocked(modelId)) throw ChainOverlapException(uowName, modelId)
+    }
+
+    // The first registration of an id, its owned models included, decides the version a chain must write it at.
+    private fun recordVersions(model: Model<*, *>) {
+        for (registered in modelsIn(model)) firstVersions.putIfAbsent(registered.id(), registered.version())
+    }
+
+    /** The changes this block persists at another version than the one its id was first registered at. */
+    internal fun changesAtAnotherVersion(): List<ModelChange> = modelChangesToPersist.filter { change ->
+        firstVersions[change.id].let { first -> first != null && first != change.model.version() }
+    }
 
     internal fun <E : CreatableEntity>
     addingEntity(entity: E) {
@@ -141,6 +165,7 @@ internal class ChangesAccumulator private constructor(
     internal fun <MID : ModelId<out Comparable<*>>, E : ModelEvent<MID>, M : Model<MID, E>>
     adding(model: M) {
         checkOpen()
+        checkNotLocked(model.id())
         require(model.isNew()) {
             "Attempted to register ${if (model.isDirty()) "changed" else "unchanged"} " +
                 "model [${model.id().stringValue()}] as new. It is stored already, so inserting it would fail. " +
@@ -160,6 +185,7 @@ internal class ChangesAccumulator private constructor(
     internal fun <MID : ModelId<out Comparable<*>>, E : ModelEvent<MID>, M : Model<MID, E>>
     updating(model: M) {
         checkOpen()
+        checkNotLocked(model.id())
         val existing = modelChanges[model.id()]
         if (existing == null || !isInherited(model.id())) {
             require(model.isDirty()) {
@@ -193,6 +219,7 @@ internal class ChangesAccumulator private constructor(
         }
         // more events than the held change, so at least one: the model is new or changed, never clean
         modelChanges[model.id()] = if (model.isNew()) AddModel(model) else UpdateModel(model)
+        recordVersions(model)
         wrote()
     }
 
@@ -205,6 +232,7 @@ internal class ChangesAccumulator private constructor(
     internal fun <MID : ModelId<out Comparable<*>>, E : ModelEvent<MID>, M : Model<MID, E>>
     claimingUnchanged(model: M) {
         checkOpen()
+        checkNotLocked(model.id())
         val held = modelChanges[model.id()]
         if (held != null && isInherited(model.id())) {
             check(model.isCoveredBy(held.model)) {
@@ -239,6 +267,7 @@ internal class ChangesAccumulator private constructor(
     internal fun <MID : ModelId<out Comparable<*>>, E : ModelEvent<MID>, M : Model<MID, E>>
     declining(model: M) {
         checkOpen()
+        checkNotLocked(model.id())
         val registered = modelChanges[model.id()]
         val owned = ownedInstanceOf(model.id())
         when {
@@ -264,6 +293,7 @@ internal class ChangesAccumulator private constructor(
     internal fun <MID : ModelId<out Comparable<*>>, E : ModelEvent<MID>, M : Model<MID, E>>
     touching(model: M) {
         checkOpen()
+        checkNotLocked(model.id())
         require(model.isPersisted()) {
             "Attempted to touch ${if (model.isNew()) "new" else "changed"} model [${model.id().stringValue()}]. A " +
                 "touch writes only the version, so the model's write would be dropped. Register a new model with " +
@@ -277,6 +307,7 @@ internal class ChangesAccumulator private constructor(
         when (held) {
             is NoopModel -> {
                 modelChanges[model.id()] = TouchModel(model)
+                recordVersions(model)
                 wrote()
             }
             is AddModel<*, *>, is UpdateModel<*, *>, is TouchModel<*, *> -> Unit
@@ -318,7 +349,13 @@ internal class ChangesAccumulator private constructor(
     }
 
     /** What a composed child starts from: this block and its writes so far. It copies nothing. */
-    internal fun handOff(): HandOff = HandOff(this, writes)
+    internal fun handOff(): HandOff = HandOff(this, writes, locks)
+
+    /**
+     * What the next unit of a chain starts from: this block, which holds every earlier unit's changes, and [locks],
+     * the guarded models those units changed, each as the instance the next block must leave as it is.
+     */
+    internal fun handOff(locks: Map<ModelId<out Comparable<*>>, Model<*, *>>): HandOff = HandOff(this, writes, locks)
 
     /**
      * Takes in a composed child's outcome. A child that registered nothing leaves this block as it is.
@@ -345,6 +382,7 @@ internal class ChangesAccumulator private constructor(
         if (child == null) {
             for (change in subChanges.modelChangesToPersist) {
                 modelChanges.putIfAbsent(change.id, change)
+                recordVersions(change.model)
             }
             ownIds = HashSet()
             wrote()
@@ -355,6 +393,7 @@ internal class ChangesAccumulator private constructor(
         // the entity list is copied, since the child's changes hand it out as they were when its block ended
         modelChanges = child.modelChanges
         entityChanges = ArrayList(child.entityChanges)
+        firstVersions = HashMap(child.firstVersions)
         ownIds = HashSet()
         wrote()
     }
@@ -385,6 +424,10 @@ internal class ChangesAccumulator private constructor(
         fun flatten(model: Model<*, *>) {
             if (model !is Aggregate<*, *>) return
             for (child in model.ownedModels()) {
+                // an earlier unit's aggregate holds the very instance its change was locked as
+                locks[child.id()]?.let { lockedAs ->
+                    if (child !== lockedAs) throw ChainOverlapException(uowName, child.id())
+                }
                 val persistsAs = known[child.id()]
                 if (persistsAs != null && child.isCoveredBy(persistsAs)) continue
                 val claimedUnchanged = modelChanges[child.id()] is NoopModel
@@ -440,6 +483,7 @@ internal class ChangesAccumulator private constructor(
         }
         modelChanges[change.id] = change
         ownIds?.add(change.id)
+        recordVersions(change.model)
         wrote()
     }
 
@@ -453,6 +497,7 @@ internal class ChangesAccumulator private constructor(
     internal class HandOff internal constructor(
         private val parent: ChangesAccumulator,
         private val writes: Int,
+        internal val locks: Map<ModelId<out Comparable<*>>, Model<*, *>>,
     ) {
         internal fun isFrom(accumulator: ChangesAccumulator) = parent === accumulator && writes == accumulator.writes
 
@@ -465,7 +510,13 @@ internal class ChangesAccumulator private constructor(
         // the child's own copy of the parent's changes, every id inherited
         internal fun start(uowName: String): ChangesAccumulator {
             check(writes == parent.writes) { notStartedFromParent(uowName) }
-            return ChangesAccumulator(LinkedHashMap(parent.modelChanges), ArrayList(parent.entityChanges), this)
+            return ChangesAccumulator(
+                LinkedHashMap(parent.modelChanges),
+                ArrayList(parent.entityChanges),
+                this,
+                HashMap(parent.firstVersions),
+                uowName,
+            )
         }
     }
 
