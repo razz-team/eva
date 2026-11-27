@@ -798,10 +798,10 @@ The witness itself is opt-in, but these changes reach every consumer:
 - **`Model.id()` is final.** `proven` and a retry's reload compare model ids, so a model cannot answer another id than the one it was built with. A model that overrides `id()` fails to compile: pass the id to the `Model` constructor instead.
 - **Recompile every module that declares a proof.** A proof compiled against 0.43 still links against 0.44, and fails on the first retry.
 
-#### Upgrading to 0.45: breaking changes
+#### Upgrading to 0.46: breaking changes
 
 - **`ModelRepository.touch` is a new abstract member.** The Jooq bases implement it. A repository that implements `ModelRepository` directly, a test double included, adds `touch(context, model)`: return the model as stored after its version moved on by one, or throw `StaleRecordException` if the stored version is not the model's.
-- **A proof runs one unit of work in each attempt of its run.** A retry now accepts a proof that no earlier attempt of its run wrapped, and reloads it, where 0.44 refused it with "was not wrapped with proven(...) in the first attempt". A proof wrapped twice in one attempt is refused with a new message: "This proof for ... already runs a unit of work in this attempt". A proof another run used is refused as before, with the same message.
+- **A proof runs one unit of work in each attempt of its run.** A retry now accepts a proof that no earlier attempt of its run wrapped, and reloads it, where 0.45 refused it with "was not wrapped with proven(...) in the first attempt". A proof wrapped twice in one attempt is refused with a new message: "This proof for ... already runs a unit of work in this attempt". A proof another run used is refused as before, with the same message.
 - **The params lambda of `execute` runs under the primary connection flag**, as `tryPerform` already did. The lambda cannot suspend, so it cannot read, and nothing it does changes.
 
 #### Returning persisted models with `roundtrip { }`
@@ -835,7 +835,7 @@ A guarded unit of work writes a guarded model only with a proof that the applica
 - **One `Guarding`**, which lists the model types that need a proof.
 - **The place that issues proofs**: where the application checks permissions. eva never creates a proof, and one proof runs one unit of work.
 
-The params carry each guarded model as a `Proven` field, created in the params lambda with `proven(proof) { reload }`. In the block, `params.x.model()` returns the proof's target on the first attempt, and on a retry the model `reload` returns, after `checkAgain` allowed it. A retry refuses a reload of another id or with unsaved changes, and a `checkAgain` that returns another instance than the one it was given. The block must `update` or `notChanged` each model it read, at the version it read, so the write fails if the stored model changed after the proof was issued. `update` refuses a model the block did not read that way, unless its type is listed in `unguardedWrites`, which cannot list a guarded type. A child run with `execute` may not register a guarded model, and a guarded unit of work never runs as a child.
+The params carry each guarded model as a `Proven` field, created in the params lambda with `proven(proof) { reload }`. In the block, `params.x.model()` returns the proof's target on the first attempt, and on a retry the model `reload` returns, after `checkAgain` allowed it. A retry refuses a reload of another id or with unsaved changes, and a `checkAgain` that returns another instance than the one it was given. The block must `update` or `notChanged` each model it read, at the version it read, so the write fails if the stored model changed after the proof was issued. `update` refuses a model the block did not read that way, unless its type is listed in `unguardedWrites`, which cannot list a guarded type. `add(entity)` adds a new entity with no proof; a child updates or deletes entities. A child run with `execute` may not register a guarded model, and a guarded unit of work never runs as a child.
 
 One proof runs one unit of work: the params of one attempt wrap it once, and only a later attempt of the same run may wrap it again. A proof wrapped twice in one attempt, or wrapped by another run, is refused when the params wrap it. A retry accepts a proof no earlier attempt of its run wrapped, and reloads it.
 
