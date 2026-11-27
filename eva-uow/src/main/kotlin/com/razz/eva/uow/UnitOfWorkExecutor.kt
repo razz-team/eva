@@ -117,7 +117,7 @@ class UnitOfWorkExecutor(
                     uowSpan.setAttribute(UOW_NAME, name)
                 }
                 checkBuiltFor(uow, context)
-                val constructedParams = params(context)
+                val constructedParams = withContext(PrimaryConnectionRequiredFlag) { params(context) }
                 val attempted = attempt(uow, principal, constructedParams, now, name, uowSpan)
                 val committed = when (attempted) {
                     is Attempted.Conflict -> {

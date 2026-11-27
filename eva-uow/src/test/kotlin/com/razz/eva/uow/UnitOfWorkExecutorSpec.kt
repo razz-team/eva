@@ -56,6 +56,7 @@ import com.razz.eva.uow.composable.DummyUow as ComposableDummyUow
 import com.razz.eva.uow.composable.DummyUow
 import com.razz.eva.uow.composable.UnitOfWork as ComposableUnitOfWork
 import kotlin.reflect.KClass
+import kotlinx.coroutines.withContext
 import java.time.InstantSource
 
 class UnitOfWorkExecutorSpec : BehaviorSpec({
@@ -124,6 +125,23 @@ class UnitOfWorkExecutorSpec : BehaviorSpec({
 
                 Then("Uow observed connection context") {
                     observedContext shouldBe "not null"
+                }
+            }
+
+            When("UnitOfWorkExecutor builds the params") {
+                val mirror = PrimaryFlagMirror()
+                val outside = withContext(mirror) { mirror.isFlagged() }
+                var inParams: Boolean? = null
+                withContext(mirror) {
+                    uowx.execute((DummyUow::class as KClass<DummyUow<String>>), TestPrincipal) {
+                        inParams = mirror.isFlagged()
+                        DummyUow.Params
+                    }
+                }
+
+                Then("the params lambda ran with the primary connection flag") {
+                    outside shouldBe false
+                    inParams shouldBe true
                 }
             }
         }
