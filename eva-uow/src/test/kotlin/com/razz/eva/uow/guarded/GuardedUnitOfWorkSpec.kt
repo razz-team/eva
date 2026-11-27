@@ -764,7 +764,7 @@ class GuardedUnitOfWorkSpec : FunSpec({
         }.message shouldBe refusedWrite("Block", "RenameDepartmentUow", home.id().stringValue())
     }
 
-    test("refuses a Proven in a block that runs in another run, or in another attempt of its run") {
+    test("refuses a Proven in a block that runs in another run, in another attempt, or for another unit") {
         val params = first.run { Params(moving(proof(employee)), "moves") }
         shouldThrow<IllegalStateException> {
             uow(context = noAttempt.forAttempt(initial(TestPrincipal))).tryPerform(TestPrincipal, params)
@@ -776,7 +776,9 @@ class GuardedUnitOfWorkSpec : FunSpec({
             val sameRun = (first as InstantiationContext.External).run
             val again = noAttempt.forAttempt(InstantiationContext.External(0, TestPrincipal, sameRun))
             uow(context = again).tryPerform(TestPrincipal, params)
-        }.message shouldBe boundElsewhere(employee.id().stringValue())
+        }.message shouldBe "MoveEmployeeUow cannot read the Proven for ${employee.id().stringValue()}: its params " +
+            "were built for another unit of this chain. Build the Proven fields of each unit in the params lambda " +
+            "of its own then or thenEach"
         uow().tryPerform(TestPrincipal, params).result.departmentId shouldBe away.id()
     }
 

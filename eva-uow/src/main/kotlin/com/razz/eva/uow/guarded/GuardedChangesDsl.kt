@@ -123,10 +123,12 @@ class GuardedChangesDsl<PF : Proof<*, *>> internal constructor(
      * Returns the model this attempt may write. On the first attempt it is the model the proof was issued for. On a
      * retry it is the model the reload returns, after the proof allowed the action on it again; a refusal throws
      * here. After this call `update` accepts the model, in this block only. The block must call `update` or
-     * `notChanged` on it, or the block fails. The unit of work knows its attempt from the [ExecutionContext] it was
-     * built with. A [Proven] from params built in another attempt or another run, or that another block has read, is
-     * refused: build the params anew for each attempt. A unit of work built with a context that carries no attempt,
-     * as a composed child is, reads no [Proven].
+     * `notChanged` on it, or the block fails; in a chain, an earlier unit's registration of the model counts, and
+     * a read at another version than that unit decided on makes the chain retry. The unit of work knows its attempt
+     * from the [ExecutionContext] it was built with. A [Proven] from params built in another attempt, another run or
+     * for another unit of a chain, or that another block has read, is refused: build the params anew for each
+     * attempt. A unit of work built with a context that carries no attempt, as a composed child is, reads no
+     * [Proven].
      */
     suspend fun <M : Model<*, *>> Proven<PF, M>.model(): M {
         check(attempt != null) {
@@ -136,9 +138,14 @@ class GuardedChangesDsl<PF : Proof<*, *>> internal constructor(
                 "`{ ctx -> MyUow(ctx, ...) }.firstAttempt(principal) { params }`"
         }
         check(belongsTo(attempt)) {
-            "$uowName cannot read the Proven for $targetId: its params were built in another attempt or another " +
-                "run. Build them in the params lambda of the execute call that runs this unit of work. In a " +
-                "spec, run it with `{ ctx -> MyUow(ctx, ...) }.firstAttempt(principal) { params }`"
+            if (builtForAnotherUnit(attempt)) {
+                "$uowName cannot read the Proven for $targetId: its params were built for another unit of this " +
+                    "chain. Build the Proven fields of each unit in the params lambda of its own then or thenEach"
+            } else {
+                "$uowName cannot read the Proven for $targetId: its params were built in another attempt or " +
+                    "another run. Build them in the params lambda of the execute call that runs this unit of work. " +
+                    "In a spec, run it with `{ ctx -> MyUow(ctx, ...) }.firstAttempt(principal) { params }`"
+            }
         }
         checkNotLocked(targetModelId())
         readOrNull()?.let { earlier ->
@@ -148,6 +155,7 @@ class GuardedChangesDsl<PF : Proof<*, *>> internal constructor(
             }
         }
         val model = read()
+        dsl.changes.reading(model)
         val earlier = read.putIfAbsent(model.id(), this)
         check(earlier == null || earlier === this) {
             "$uowName: two Proven fields carry ${model.id().stringValue()}. A block reads a model through one " +

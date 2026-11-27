@@ -2,6 +2,7 @@ package com.razz.eva.uow.guarded
 
 import com.razz.eva.domain.Department
 import com.razz.eva.domain.Department.OrphanedDepartment
+import com.razz.eva.domain.Department.OwnedDepartment
 import com.razz.eva.domain.DepartmentId
 import com.razz.eva.domain.DepartmentId.Companion.randomDepartmentId
 import com.razz.eva.domain.DeptAggregate
@@ -282,9 +283,9 @@ class ComposedExecutorSpec : FunSpec({
                     }
                     .then(unit("Second") { p -> notChanged(checkNotNull(p.employee).model()) }) { checkNotNull(kept) }
                     .execute()
-            }.message shouldBe "Second cannot read the Proven for ${x.id().stringValue()}: its params were built in " +
-                "another attempt or another run. Build them in the params lambda of the execute call that runs this " +
-                "unit of work. In a spec, run it with `{ ctx -> MyUow(ctx, ...) }.firstAttempt(principal) { params }`"
+            }.message shouldBe "Second cannot read the Proven for ${x.id().stringValue()}: its params were built for " +
+                "another unit of this chain. Build the Proven fields of each unit in the params lambda of its own " +
+                "then or thenEach"
             noWrites()
         }
 
@@ -518,6 +519,124 @@ class ComposedExecutorSpec : FunSpec({
             events.single().modelEvents.map { it.second } shouldBe listOf(
                 DepartmentChanged(x.id(), home.id(), away.id()),
             )
+        }
+
+        test("a later unit that touches, through its own proof, an older version than an earlier unit touched") {
+            val x = employee(department = home.id())
+            val newer = at(2, x)
+            val touches = { name: String -> unit(name) { p -> touch(checkNotNull(p.employee).model()) } }
+            shouldThrow<StaleRecordException> {
+                uowx.compose(TestPrincipal, null)
+                    .then(touches("TouchesNewer")) { proving(newer) }
+                    .then(touches("TouchesOlder")) { proving(x) }
+                    .execute()
+            }.modelIds shouldBe setOf(x.id())
+            noWrites()
+            shouldThrow<StaleRecordException> {
+                uowx.compose(TestPrincipal, null)
+                    .then(touches("TouchesOlder")) { proving(x) }
+                    .then(touches("TouchesNewer")) { proving(newer) }
+                    .execute()
+            }.modelIds shouldBe setOf(x.id())
+            noWrites()
+        }
+
+        test("a later unit that touches, keeps or declines an older version than an earlier unit updated") {
+            val read: Department<*> = department("D")
+            val newer: Department<*> = OrphanedDepartment(
+                read.id(), read.name, read.headcount, read.ration, persistentState(version(2), null),
+            )
+            val laterUnits = listOf<suspend GuardedChangesDsl<TestProof<*>>.(StepParams) -> Any>(
+                { touch(read) },
+                { notChanged(read) },
+                { update(read) { this } },
+            )
+            for (later in laterUnits) {
+                shouldThrow<StaleRecordException> {
+                    uowx.compose(TestPrincipal, null)
+                        .then(unit("Renames") { update(newer) { rename("Renamed") } }) { StepParams(null) }
+                        .then(unit("Later", body = later)) { StepParams(null) }
+                        .execute()
+                }.modelIds shouldBe setOf(read.id())
+            }
+            shouldThrow<StaleRecordException> {
+                uowx.compose(TestPrincipal, null)
+                    .then(unit("Keeps") { notChanged(newer) }) { StepParams(null) }
+                    .then(unit("Touches") { touch(read) }) { StepParams(null) }
+                    .execute()
+            }.modelIds shouldBe setOf(read.id())
+            noWrites()
+            uowx.compose(TestPrincipal, null)
+                .then(unit("Renames") { update(newer) { rename("Renamed") } }) { StepParams(null) }
+                .then(unit("Touches") { touch(newer) }) { StepParams(null) }
+                .execute()
+            coVerify(exactly = 1) { departments.update(any(), any<Department<*>>()) }
+            coVerify(exactly = 0) { departments.touch(any(), any<Department<*>>()) }
+        }
+
+        test("a later unit that reads what an earlier unit kept needs no registration of its own, at that version") {
+            val x = employee(department = home.id())
+            val readsOnly = unit("ReadsOnly") { p -> checkNotNull(p.employee).model(); "decided" }
+            shouldThrow<IllegalStateException> {
+                uowx.execute(TestPrincipal, readsOnly) { proving(x) }
+            }.message shouldBe "ReadsOnly read [${x.id().stringValue()}] with model() and registered no change for " +
+                "them. Call update(model) on each, or notChanged(model) to keep it as it is"
+            uowx.compose(TestPrincipal, null)
+                .then(unit("Keeps") { p -> notChanged(checkNotNull(p.employee).model()) }) { proving(x) }
+                .then(readsOnly) { proving(x) }
+                .execute()
+            events.size shouldBe 1
+            events.clear()
+            shouldThrow<StaleRecordException> {
+                uowx.compose(TestPrincipal, null)
+                    .then(unit("Touches") { p -> touch(checkNotNull(p.employee).model()) }) { proving(at(2, x)) }
+                    .then(readsOnly) { proving(x) }
+                    .execute()
+            }.modelIds shouldBe setOf(x.id())
+            noWrites()
+        }
+
+        test("a unit that keeps an aggregate owning a model and moves a newer read of it commits as execute does") {
+            val x = employee(department = home.id())
+            val newer = at(2, x)
+            val owner = DeptAggregate(
+                home.id(), "Home", randomEmployeeId(), 1, BUBALEH, listOf(x), persistentState(V1, null),
+            )
+            val updated = mutableListOf<Employee>()
+            coEvery { employees.update(any(), any<Employee>()) } answers {
+                secondArg<Employee>().also { updated += it }
+            }
+            val keepsAndMoves = unit("KeepsAndMoves") { p ->
+                notChanged(owner)
+                update(checkNotNull(p.employee).model()) { changeDepartment(away) }
+            }
+            uowx.execute(TestPrincipal, keepsAndMoves) { proving(newer) }
+            uowx.compose(TestPrincipal, null).then(keepsAndMoves) { proving(newer) }.execute()
+            updated.map { it.version() } shouldBe listOf(version(2), version(2))
+            shouldThrow<StaleRecordException> {
+                uowx.compose(TestPrincipal, null)
+                    .then(unit("Keeps") { notChanged(owner) }) { StepParams(null) }
+                    .then(moves("Moves")) { proving(newer) }
+                    .execute()
+            }.modelIds shouldBe setOf(x.id())
+        }
+
+        test("a version conflict that also moved a kept result's class retries, and the retry commits") {
+            val read = department("D")
+            val boss = randomEmployeeId()
+            val owned = {
+                OwnedDepartment(read.id(), read.name, boss, 1, read.ration, persistentState(version(2), null))
+            }
+            var attempts = 0
+            uowx.compose(TestPrincipal, retrying)
+                .then(unit("Keeps") {
+                    attempts += 1
+                    if (attempts == 1) notChanged(read) else notChanged(owned())
+                }) { StepParams(null) }
+                .then(unit("Renames") { update(owned()) { rename("Renamed") } }) { StepParams(null) }
+                .execute()
+            attempts shouldBe 2
+            coVerify(exactly = 1) { departments.update(any(), any<Department<*>>()) }
         }
 
         for (order in listOf(PersistOrder.Registration, PersistOrder.Unspecified)) {

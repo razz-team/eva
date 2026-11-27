@@ -48,6 +48,13 @@ class Proven<out PF : Proof<*, *>, M : Model<*, *>> private constructor(
     /** Returns true if [attempt] is the attempt whose params lambda created this Proven. */
     internal fun belongsTo(attempt: InstantiationContext?): Boolean = attempt === context
 
+    /** Returns true if [attempt] is another unit's context in the attempt of the run that created this Proven. */
+    internal fun builtForAnotherUnit(attempt: InstantiationContext): Boolean {
+        val own = context
+        return own is InstantiationContext.External && attempt is InstantiationContext.External &&
+            own.run === attempt.run && own.attempt == attempt.attempt
+    }
+
     val targetId: String = target.id().stringValue()
 
     // a function, so a params serializer that writes bean properties leaves it out of the audit row

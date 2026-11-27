@@ -214,11 +214,12 @@ class UnitOfWorkExecutor(
                 // every unit's changes hold every earlier unit's, so the last unit's are the chain's
                 val final = ran.last().changes
                 val order = chainOrder(name, ran.map { it.changes.persistOrder })
-                ran.forEach { checkChainResult(it.uow.name(), it.changes, final) }
                 uowSpan.setAttribute(MODEL_ID, final.modelChangesToPersist.map { it.id.stringValue() })
                 uowSpan.setAttribute(PRINCIPAL_ID, chain.principal.id.toString())
                 val (uowEvent, persisted) = try {
+                    // a version conflict retries first: the result checks judge the state the retry reads
                     checkVersions(final)
+                    ran.forEach { checkChainResult(it.uow.name(), it.changes, final) }
                     timed(persistTimer, name) {
                         withContext(uowSpan.asContextElement()) {
                             persistingSpan(name).use {

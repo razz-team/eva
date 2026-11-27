@@ -55,6 +55,13 @@ class TouchSpec : FunSpec({
         first.withResult(Unit, null, PersistOrder.Registration)
         return ChangesAccumulator.seededFrom(first.handOff(), "Later")
     }
+    // the accumulator the next unit of a chain starts from, after a unit that registered what [earlier] does
+    fun nextUnit(earlier: ChangesAccumulator.() -> Unit): ChangesAccumulator {
+        val first = ChangesAccumulator()
+        first.earlier()
+        first.withResult(Unit, null, PersistOrder.Registration)
+        return ChangesAccumulator.seededFrom(first.handOff(mapOf()), "Later")
+    }
     val once = "Change for a given model [%s] was already registered"
     fun registeredTwice(model: Model<*, *>) = once.format(model.id().stringValue())
 
@@ -256,28 +263,28 @@ class TouchSpec : FunSpec({
         }
     }
 
-    context("the version a chain must write each model at: the one its id was first registered at") {
+    context("the version a chain must write each model at: the one an earlier unit decided it on") {
         test("a later block that updates a touched model at another version holds a change at another version") {
             val x = employee()
-            val later = after { touching(x) }
+            val later = nextUnit { touching(x) }
             later.updating(at(2, x).mutating { changeDepartment(away) })
             later.changesAtAnotherVersion().single().id shouldBe x.id()
         }
         test("the same at the touched version holds none") {
             val x = employee()
-            val later = after { touching(x) }
+            val later = nextUnit { touching(x) }
             later.updating(x.mutating { changeDepartment(away) })
             later.changesAtAnotherVersion() shouldBe listOf()
         }
         test("a third block that extends the change again keeps the first version") {
             val dept = department("Touched")
-            val second = after { touching(dept) }
+            val second = nextUnit { touching(dept) }
             val reread = OrphanedDepartment(
                 dept.id(), dept.name, dept.headcount, dept.ration, persistentState(version(2), null),
             )
             second.updating(reread.mutating { rename("Second") })
             second.withResult(Unit, null, PersistOrder.Registration)
-            val third = ChangesAccumulator.seededFrom(second.handOff(), "Third")
+            val third = ChangesAccumulator.seededFrom(second.handOff(mapOf()), "Third")
             val held = third.changeFor(dept.id())?.model as OrphanedDepartment
             third.updating(held.mutating { rename("Third") })
             third.changesAtAnotherVersion().single().model.shouldBeInstanceOf<OrphanedDepartment>().name shouldBe
@@ -285,7 +292,7 @@ class TouchSpec : FunSpec({
         }
         test("a model an earlier block's aggregate owns counts from its first registration too") {
             val x = employee()
-            val later = after { claimingUnchanged(owning(x)) }
+            val later = nextUnit { claimingUnchanged(owning(x)) }
             later.updating(at(2, x).mutating { changeDepartment(away) })
             later.changesAtAnotherVersion().single().id shouldBe x.id()
         }
@@ -296,9 +303,90 @@ class TouchSpec : FunSpec({
             child.touching(x)
             parent.merging("Child", child.withResult(Unit, null, PersistOrder.Registration))
             parent.withResult(Unit, null, PersistOrder.Registration)
-            val later = ChangesAccumulator.seededFrom(parent.handOff(), "Later")
+            val later = ChangesAccumulator.seededFrom(parent.handOff(mapOf()), "Later")
             later.updating(at(2, x).mutating { changeDepartment(away) })
             later.changesAtAnotherVersion().single().id shouldBe x.id()
+        }
+        test("an owned model a composed child saw, or its parent saw before the child, reaches the next unit") {
+            val x = employee()
+            val y = employee()
+            val parentSaw = ChangesAccumulator()
+            parentSaw.claimingUnchanged(owning(x))
+            val child = ChangesAccumulator.seededFrom(parentSaw.handOff(), "Child")
+            child.touching(y)
+            parentSaw.merging("Child", child.withResult(Unit, null, PersistOrder.Registration))
+            val childSaw = ChangesAccumulator()
+            val seeing = ChangesAccumulator.seededFrom(childSaw.handOff(), "Child")
+            seeing.claimingUnchanged(owning(x))
+            childSaw.merging("Child", seeing.withResult(Unit, null, PersistOrder.Registration))
+            for (unit in listOf(parentSaw, childSaw)) {
+                unit.withResult(Unit, null, PersistOrder.Registration)
+                val later = ChangesAccumulator.seededFrom(unit.handOff(mapOf()), "Later")
+                later.updating(at(2, x).mutating { changeDepartment(away) })
+                later.changesAtAnotherVersion().single().id shouldBe x.id()
+            }
+        }
+        test("an inherited aggregate that takes in an older read checks the models it owns too") {
+            val x = employee()
+            val owner = owning(at(2, x))
+            val later = nextUnit { claimingUnchanged(owner) }
+            later.claimingUnchanged(DeptAggregate(
+                owner.id(), owner.name, randomEmployeeId(), 1, BUBALEH, listOf(x), persistentState(V1, null),
+            ))
+            later.withResult(Unit, null, PersistOrder.Registration)
+            later.changesAtAnotherVersion().single().id shouldBe owner.id()
+        }
+        test("one unit's own registrations are compared with no other: a unit alone writes what execute writes") {
+            val x = employee()
+            val unit = ChangesAccumulator.seededFrom(ChangesAccumulator().handOff(mapOf()), "Unit")
+            unit.claimingUnchanged(owning(x))
+            unit.updating(at(2, x).mutating { changeDepartment(away) })
+            unit.changesAtAnotherVersion() shouldBe listOf()
+            unit.withResult(Unit, null, PersistOrder.Registration)
+            val later = ChangesAccumulator.seededFrom(unit.handOff(mapOf()), "Later")
+            later.changesAtAnotherVersion() shouldBe listOf()
+        }
+        test("a unit that saw a model at two versions decided on the first") {
+            val x = employee()
+            val later = nextUnit {
+                claimingUnchanged(owning(x))
+                claimingUnchanged(owning(at(2, x)))
+            }
+            later.updating(at(2, x).mutating { changeDepartment(away) })
+            later.changesAtAnotherVersion().single().id shouldBe x.id()
+        }
+        test("an inherited change that takes in an older read holds a change at another version") {
+            val x = employee()
+            val newer = at(2, x)
+            listOf<ChangesAccumulator.() -> Unit>(
+                { touching(x) },
+                { claimingUnchanged(x) },
+                { declining(x) },
+            ).forEach { takesIn ->
+                val later = nextUnit { touching(newer) }
+                later.takesIn()
+                later.modelChangesToPersist.single().model shouldBeSameInstanceAs newer
+                later.changesAtAnotherVersion().single().id shouldBe x.id()
+            }
+            val later = nextUnit { touching(newer) }
+            later.reading(x)
+            later.changesAtAnotherVersion().single().id shouldBe x.id()
+        }
+        test("the conflict reaches a composed child, comes back through its merge, and reaches the next unit") {
+            val x = employee()
+            val y = employee()
+            val later = nextUnit { touching(at(2, x)) }
+            val child = ChangesAccumulator.seededFrom(later.handOff(), "Child")
+            child.claimingUnchanged(x)
+            later.merging("Child", child.withResult(Unit, null, PersistOrder.Registration))
+            later.changesAtAnotherVersion().single().id shouldBe x.id()
+            val other = ChangesAccumulator.seededFrom(later.handOff(), "Other")
+            other.touching(y)
+            later.merging("Other", other.withResult(Unit, null, PersistOrder.Registration))
+            later.changesAtAnotherVersion().single().id shouldBe x.id()
+            later.withResult(Unit, null, PersistOrder.Registration)
+            val next = ChangesAccumulator.seededFrom(later.handOff(mapOf()), "Next")
+            next.changesAtAnotherVersion().single().id shouldBe x.id()
         }
     }
 })
