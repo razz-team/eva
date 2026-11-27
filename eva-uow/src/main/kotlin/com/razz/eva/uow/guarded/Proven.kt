@@ -56,8 +56,9 @@ class Proven<out PF : Proof<*, *>, M : Model<*, *>> private constructor(
          * `UnitOfWorkExecutor.execute`, once per proof. [reload] loads the proof's target again as it is stored; eva
          * calls it on a retry only, then asks the proof with `checkAgain`. Throws if the proof was issued for another
          * principal than the one the unit of work runs under; if the proof's target is new or has unsaved changes; if
-         * the proof already ran another unit of work (a retry of the same run may wrap it again); or if it is called
-         * in the params of a child run with `execute` inside a block.
+         * the proof already ran a unit of work of another run, or already runs one in this attempt (a later attempt of
+         * the same run may wrap it again); or if it is called in the params of a child run with `execute` inside a
+         * block.
          */
         fun <PF, L, M> InstantiationContext.proven(
             proof: PF,
@@ -78,15 +79,7 @@ class Proven<out PF : Proof<*, *>, M : Model<*, *>> private constructor(
                 "The proof for $action is on ${target.id().stringValue()}, which is new or has " +
                     "unsaved changes. Get the proof on the model as it was loaded"
             }
-            if (attempt == 0) {
-                proof.markUsedBy(run, action)
-            } else {
-                check(proof.isUsedBy(run)) {
-                    "The proof for $action was not wrapped with proven(...) in the first attempt " +
-                        "of this run. Wrap the same proofs in every attempt. In a spec, run a retry with " +
-                        "`{ ctx -> MyUow(ctx, ...) }.retry(principal) { params }`"
-                }
-            }
+            proof.wrapIn(run, attempt, action)
             return Proven(action, target, { allowedReload(proof, action, target, reload) }, this)
         }
 

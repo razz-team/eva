@@ -66,12 +66,28 @@ class ProvenSpec : FunSpec({
         proof.checkedAgain shouldBe listOf()
     }
 
-    test("marks a proof as used once, so two params fields cannot carry one proof") {
+    test("marks a proof as used once in an attempt, so two params fields cannot carry one proof") {
         val proof = proof(employee)
         first.proven(proof) { reloaded }
         shouldThrow<IllegalStateException> { first.proven(proof) { reloaded } }
-            .message shouldBe "This proof for test.write was already used to run a unit of work. One proof runs " +
-            "one unit of work: get a new proof for another run"
+            .message shouldBe "This proof for test.write already runs a unit of work in this attempt. One proof " +
+            "runs one unit of work: get a proof for each"
+    }
+
+    test("refuses a proof another run used, on its first attempt and on a retry") {
+        val proof = proof(employee)
+        initial(TestPrincipal).proven(proof) { reloaded }
+        val used = "This proof for test.write was already used to run a unit of work. One proof runs one unit of " +
+            "work: get a new proof for another run"
+        shouldThrow<IllegalStateException> { first.proven(proof) { reloaded } }.message shouldBe used
+        shouldThrow<IllegalStateException> { retry.proven(proof) { reloaded } }.message shouldBe used
+    }
+
+    test("wraps a proof first on a retry, and reloads it there") {
+        val proof = proof(employee)
+        val proven = retry.proven(proof) { reloaded }
+        proven.read() shouldBeSameInstanceAs reloaded
+        proof.checkedAgain shouldBe listOf(reloaded)
     }
 
     test("marks a proof as used when the params wrap it, whether or not the block reads it") {

@@ -178,7 +178,7 @@ class GuardedExecutorSpec : FunSpec({
         coVerify(exactly = 1) { repo.update(any(), any<Employee>()) }
     }
 
-    test("a retry accepts only a proof the first attempt of its run used, and refuses one another run used") {
+    test("a retry refuses a proof another run used, before it writes again") {
         val other = employee(department = home.id())
         val committed = proof(other)
         coEvery { repo.update(any(), any<Employee>()) } returns employee(id = other.id(), department = away.id())
@@ -193,11 +193,36 @@ class GuardedExecutorSpec : FunSpec({
             uowx.execute(TestPrincipal, { MoveEmployeeUow(it, setOf(), away, retrying) }) {
                 MoveEmployeeUow.Params(proven(if (binds++ == 0) proof else committed) { other }, "switches")
             }
-        }.message shouldBe "The proof for test.write was not wrapped with proven(...) in the first attempt of " +
-            "this run. Wrap the same proofs in every attempt. In a spec, run a retry with " +
-            "`{ ctx -> MyUow(ctx, ...) }.retry(principal) { params }`"
+        }.message shouldBe "This proof for test.write was already used to run a unit of work. One proof runs " +
+            "one unit of work: get a new proof for another run"
         committed.checkedAgain shouldBe listOf()
         coVerify(exactly = 1) { repo.update(any(), any<Employee>()) }
+    }
+
+    test("a proof the params first wrap on a retry is accepted, reloads, and the retry writes its model") {
+        coEvery { repo.update(any(), any<Employee>()) }
+            .throws(StaleRecordException(setOf(employee.id()), "employee"))
+            .andThen(persisted)
+        val first = proof(employee)
+        val late = proof(employee)
+        var binds = 0
+        uowx.execute(TestPrincipal, { MoveEmployeeUow(it, setOf(), away, retrying) }) {
+            MoveEmployeeUow.Params(proven(if (binds++ == 0) first else late) { reloaded }, "switches")
+        } shouldBe persisted
+        first.checkedAgain shouldBe listOf()
+        late.checkedAgain shouldBe listOf(reloaded)
+        coVerify(exactly = 2) { repo.update(any(), any<Employee>()) }
+    }
+
+    test("one proof in two params fields of one attempt is refused before anything is written") {
+        val proof = proof(employee)
+        shouldThrow<IllegalStateException> {
+            uowx.execute(TestPrincipal, { MoveEmployeeUow(it, setOf(), away) }) {
+                MoveEmployeeUow.Params(proven(proof) { reloaded }, "twice", extra = proven(proof) { reloaded })
+            }
+        }.message shouldBe "This proof for test.write already runs a unit of work in this attempt. One proof runs " +
+            "one unit of work: get a proof for each"
+        coVerify(exactly = 0) { repo.update(any(), any<Employee>()) }
     }
 
     test("a proof issued for another principal than the run's is refused when the params wrap it") {

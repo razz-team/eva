@@ -8,8 +8,8 @@ import java.util.concurrent.atomic.AtomicReference
 /**
  * The application's record that it allowed [principal] to do [action] to [target], as [target] was at that time.
  * The application creates one where it checks permissions; eva never creates one. To use it, wrap it in a [Proven]
- * with `proven(proof, reload)` in the params of a guarded unit of work. One proof runs one unit of work: the first
- * attempt's params mark it as used, and only a retry of the same run can wrap it again. On a retry eva loads the
+ * with `proven(proof, reload)` in the params of a guarded unit of work. One proof runs one unit of work: the params
+ * of one attempt wrap it once, and only a later attempt of the same run can wrap it again. On a retry eva loads the
  * model again and calls [checkAgain]. [L] is the type the reload loads, and [M] the type the attempts write: a proof
  * whose check admits only some states of [L] can declare [M] as the type of those states, and the unit of work then
  * reads an [M]. A proof that does not narrow declares the same type twice.
@@ -35,13 +35,24 @@ abstract class Proof<L : Model<*, *>, M : L> {
      */
     abstract suspend fun checkAgain(reloaded: L): M
 
-    private val usedBy = AtomicReference<InstantiationContext.Run?>(null)
+    private val lastUse = AtomicReference<Use?>(null)
 
-    internal fun markUsedBy(run: InstantiationContext.Run, action: String) =
-        check(usedBy.compareAndSet(null, run)) {
+    private class Use(val run: InstantiationContext.Run, val attempt: Int)
+
+    // A proof runs units of one run only, and at most one unit in each attempt.
+    internal fun wrapIn(run: InstantiationContext.Run, attempt: Int, action: String) {
+        val last = lastUse.get()
+        check(last == null || last.run === run) {
             "This proof for $action was already used to run a unit of work. One proof runs one unit of work: " +
                 "get a new proof for another run"
         }
-
-    internal fun isUsedBy(run: InstantiationContext.Run): Boolean = usedBy.get() === run
+        check(last == null || last.attempt < attempt) {
+            "This proof for $action already runs a unit of work in this attempt. One proof runs one unit of work: " +
+                "get a proof for each"
+        }
+        check(lastUse.compareAndSet(last, Use(run, attempt))) {
+            "This proof for $action was wrapped for another unit of work at the same time. One proof runs one unit " +
+                "of work: get a proof for each"
+        }
+    }
 }
