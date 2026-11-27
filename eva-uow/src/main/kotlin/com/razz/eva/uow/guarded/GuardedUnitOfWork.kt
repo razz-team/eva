@@ -20,7 +20,8 @@ import kotlin.reflect.KClass
  * for example over an empty `List<Proven>`, fails with "No changes to persist". Build the unit of work with the
  * [ExecutionContext] its factory receives: that context carries the attempt, and the block reads only the [Proven]
  * fields of params built in that attempt. A guarded unit of work never runs as a child: it implements
- * [NotComposableUow], so passing it to `execute` inside a block does not compile.
+ * [NotComposableUow], so passing it to `execute` inside a block does not compile. It can be a step of
+ * `UnitOfWorkExecutor.compose`, a chain of guarded units of work written in one transaction.
  */
 abstract class GuardedUnitOfWork<P, PF, PARAMS, RESULT>(
     private val executionContext: ExecutionContext,
@@ -79,5 +80,5 @@ abstract class GuardedUnitOfWork<P, PF, PARAMS, RESULT>(
     /** The guarded model types, for a chain: its units share one [Guarding], which picks what each step locks. */
     internal fun guarding(): Guarding = guarding
 
-    private fun label() = name().ifEmpty { "A guarded unit of work" }
+    internal fun label() = name().ifEmpty { "A guarded unit of work" }
 }

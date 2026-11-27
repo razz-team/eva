@@ -26,7 +26,17 @@ import com.razz.eva.uow.OtelAttributes.UOW_NAME
 import com.razz.eva.uow.OtelAttributes.UOW_OPERATION
 import com.razz.eva.uow.OtelAttributes.WILL_RETRY
 import com.razz.eva.uow.UnitOfWorkExecutor.ClassToUow
+import com.razz.eva.uow.guarded.ChainUnit
+import com.razz.eva.uow.guarded.Composed
+import com.razz.eva.uow.guarded.Composing
 import com.razz.eva.uow.guarded.GuardedUnitOfWork
+import com.razz.eva.uow.guarded.Guarding
+import com.razz.eva.uow.guarded.chainGuarding
+import com.razz.eva.uow.guarded.chainOrder
+import com.razz.eva.uow.guarded.checkChainConfiguration
+import com.razz.eva.uow.guarded.checkChainResult
+import com.razz.eva.uow.guarded.checkVersions
+import com.razz.eva.uow.guarded.locksOf
 import io.opentelemetry.api.OpenTelemetry
 import io.opentelemetry.api.common.AttributeKey
 import io.opentelemetry.api.common.Attributes
@@ -168,6 +178,141 @@ class UnitOfWorkExecutor(
         }
     }
 
+    /**
+     * Starts a chain of guarded units of work that run under [principal] and are written in one transaction. The
+     * chain retries as a whole, with [retry]; the units' own configurations are not used. The chain is named after
+     * its first unit.
+     */
+    fun <P : Principal<*>> compose(principal: P, retry: Retry?): Composing<P> =
+        Composing(this, principal, retry, name = null)
+
+    /** As [compose], with the name the chain's spans, metrics and `uow_events` row carry. */
+    fun <P : Principal<*>> compose(principal: P, retry: Retry?, name: String): Composing<P> =
+        Composing(this, principal, retry, name)
+
+    // Runs the chain's attempts: performs every step, checks every result and version, persists once, publishes once.
+    internal suspend fun <P : Principal<*>, R> execute(chain: Composed<P, R>): R {
+        val startTime = System.nanoTime()
+        var name = chain.name ?: "<chain>"
+        val uowSpan = uowSpan().apply {
+            updateName(name)
+            setAttribute(UOW_NAME, name)
+        }
+        try {
+            var currentAttempt = 0
+            val run = InstantiationContext.Run()
+            while (true) {
+                val now = clock.instant()
+                val steps = performChain(chain, currentAttempt, run, now, uowSpan) {
+                    if (currentAttempt == 0 && chain.name == null) {
+                        name = it
+                        uowSpan.updateName(name)
+                        uowSpan.setAttribute(UOW_NAME, name)
+                    }
+                }
+                val ran = steps.flatten()
+                // every unit's changes hold every earlier unit's, so the last unit's are the chain's
+                val final = ran.last().changes
+                val order = chainOrder(name, ran.map { it.changes.persistOrder })
+                ran.forEach { checkChainResult(it.uow.name(), it.changes, final) }
+                uowSpan.setAttribute(MODEL_ID, final.modelChangesToPersist.map { it.id.stringValue() })
+                uowSpan.setAttribute(PRINCIPAL_ID, chain.principal.id.toString())
+                val (uowEvent, persisted) = try {
+                    checkVersions(final)
+                    timed(persistTimer, name) {
+                        withContext(uowSpan.asContextElement()) {
+                            persistingSpan(name).use {
+                                persisting.persist(
+                                    uowName = name,
+                                    steps = ran.map { it.step },
+                                    principal = chain.principal,
+                                    modelChanges = final.modelChangesToPersist,
+                                    entityChanges = final.entityChangesToPersist,
+                                    now = now,
+                                    persistOrder = order,
+                                    connectionMode = REQUIRE_NEW,
+                                )
+                            }
+                        }
+                    }
+                } catch (ex: PersistenceException) {
+                    uowSpan.addEvent(
+                        "persistence.exception",
+                        Attributes.of(
+                            SpanAttributes.peristenceException,
+                            ex.javaClass.simpleName,
+                            SpanAttributes.modelIds,
+                            (ex as? PersistenceException.ModelAware)?.modelIds?.map { it.stringValue() } ?: listOf(),
+                        ),
+                    )
+                    val willRetry = chain.retry.shouldRetry(currentAttempt, ex)
+                    incrementPersistenceExceptionMetric(ex, name, currentAttempt, willRetry)
+                    if (!willRetry) throw ex
+                    currentAttempt += 1
+                    logger.warn(ex) { "Retrying chain: $name. Attempt: $currentAttempt" }
+                    continue
+                }
+                incrementEventsMetric(final.modelChangesToPersist, name)
+                persisting.publish(uowEvent)
+                uowSpan.setAttribute(UOW_ID, uowEvent.id.toString())
+                return chain.results(
+                    steps.map { units -> units.map { result(it.changes, final.modelChangesToPersist, persisted) } },
+                )
+            }
+        } catch (ex: Exception) {
+            uowSpan.recordException(ex)
+            throw ex
+        } finally {
+            timer.record(System.nanoTime() - startTime, Attributes.of(AttributeKey.stringKey("uow.name"), name))
+            uowSpan.end()
+        }
+    }
+
+    // One attempt of a chain's units, step by step, each started from the changes of the unit before, without the
+    // write. [named] gets the first unit's name once it is built.
+    private suspend fun <P : Principal<*>> performChain(
+        chain: Composed<P, *>,
+        attempt: Int,
+        run: InstantiationContext.Run,
+        now: Instant,
+        uowSpan: Span,
+        named: (String) -> Unit,
+    ): List<List<ChainUnit.Ran<P>>> {
+        val steps = mutableListOf<List<ChainUnit.Ran<P>>>()
+        var last: Changes<*>? = null
+        var guarding: Guarding? = null
+        for (step in chain.steps) steps += step.units().map { unit ->
+            val context = InstantiationContext.External(attempt, chain.principal, run)
+            // a later unit starts from the earlier units' changes, the guarded models they changed locked
+            val handOff = last?.let { earlier ->
+                checkNotNull(earlier.accumulator).handOff(locksOf(earlier, checkNotNull(guarding)))
+            }
+            val executionContext = ExecutionContext(Clocks.fixedUTC(now), openTelemetry, handOff, context)
+            val one = unit.run(
+                context = executionContext,
+                attempt = context,
+                principal = chain.principal,
+                admit = { uow ->
+                    if (last == null) named(uow.name())
+                    checkBuiltFor(uow, context)
+                    guarding = chainGuarding(uow, guarding)
+                    checkChainConfiguration(uow)
+                },
+                perform = { unitName, block ->
+                    instrumentedPerform(unitName) { acquisitions ->
+                        withContext(PrimaryConnectionRequiredFlag + acquisitions + uowSpan.asContextElement()) {
+                            performingSpan(unitName).use { block() }
+                        }
+                    }
+                },
+            )
+            checkOutcome(one.uow, one.changes, one.uow.name())
+            last = one.changes
+            one
+        }
+        return steps
+    }
+
     private sealed interface Attempted<out RESULT : Any> {
 
         class Committed<RESULT : Any>(
@@ -307,6 +452,13 @@ class UnitOfWorkExecutor(
     private fun <RESULT> result(
         changes: Changes<RESULT>,
         persisted: List<Model<*, *>>,
+    ): RESULT = result(changes, changes.modelChangesToPersist, persisted)
+
+    // A chain's unit resolves its result against the chain's changes, which hold every unit's.
+    private fun <RESULT> result(
+        changes: Changes<RESULT>,
+        modelChanges: List<ModelChange>,
+        persisted: List<Model<*, *>>,
     ): RESULT {
         // roundtrip { } builder rebuilds the result from persisted models; otherwise default-roundtrip the result.
         val builder = changes.resultBuilder
@@ -315,16 +467,17 @@ class UnitOfWorkExecutor(
             @Suppress("UNCHECKED_CAST")
             return builder(PersistedLookup { byId[it] }) as RESULT
         }
-        return roundtrippedResult(changes, persisted)
+        return roundtrippedResult(changes.result, modelChanges, persisted)
     }
 
     private fun <RESULT> roundtrippedResult(
-        changes: Changes<RESULT>,
+        result: RESULT,
+        modelChanges: List<ModelChange>,
         persisted: List<Model<*, *>>,
-    ) = when (val result = changes.result) {
+    ) = when (result) {
         is Model<*, *> -> {
             // don't try to find persisted data for returned values such as `notChanged(model)`
-            if (changes.modelChangesToPersist.any { it !is NoopModel && it.id == result.id() }) {
+            if (modelChanges.any { it !is NoopModel && it.id == result.id() }) {
                 @Suppress("UNCHECKED_CAST")
                 val roundtripped = persisted.singleOrNull { it.id() == result.id() } as? RESULT
                 if (roundtripped == null) logger.warn {
@@ -337,7 +490,7 @@ class UnitOfWorkExecutor(
             val models = result.filterIsInstance<Model<*, *>>()
             if (models.isEmpty()) result
             else {
-                val toPersist = changes.modelChangesToPersist
+                val toPersist = modelChanges
                     .mapNotNull { if (it is NoopModel) null else it.id }.toSet()
                 // don't try to find persisted data for returned values such as `notChanged(model)`
                 val persistedById = persisted.associateBy { it.id() }

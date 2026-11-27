@@ -1,0 +1,602 @@
+package com.razz.eva.uow.guarded
+
+import com.razz.eva.domain.Department
+import com.razz.eva.domain.Department.OrphanedDepartment
+import com.razz.eva.domain.DepartmentId
+import com.razz.eva.domain.DepartmentId.Companion.randomDepartmentId
+import com.razz.eva.domain.DeptAggregate
+import com.razz.eva.domain.Employee
+import com.razz.eva.domain.EmployeeEvent.DepartmentChanged
+import com.razz.eva.domain.EmployeeId
+import com.razz.eva.domain.EmployeeId.Companion.randomEmployeeId
+import com.razz.eva.domain.Model
+import com.razz.eva.domain.ModelState.PersistentState.Companion.persistentState
+import com.razz.eva.domain.Ration.BUBALEH
+import com.razz.eva.domain.Version.Companion.V1
+import com.razz.eva.domain.Version.Companion.version
+import com.razz.eva.events.UowEvent
+import com.razz.eva.events.UowEvent.UowName
+import com.razz.eva.persistence.PersistenceException
+import com.razz.eva.persistence.PersistenceException.StaleRecordException
+import com.razz.eva.persistence.PrimaryConnectionRequiredFlag
+import com.razz.eva.persistence.WithCtxConnectionTransactionManager
+import com.razz.eva.repository.EntityRepos
+import com.razz.eva.repository.EventRepository
+import com.razz.eva.repository.ModelRepos
+import com.razz.eva.repository.ModelRepository
+import com.razz.eva.repository.hasRepo
+import com.razz.eva.test.tracing.OpenTelemetryTestConfiguration
+import com.razz.eva.uow.BaseUnitOfWork.Configuration
+import com.razz.eva.uow.Clocks.fixedUTC
+import com.razz.eva.uow.Clocks.millisUTC
+import com.razz.eva.uow.ExecutionContext
+import com.razz.eva.uow.InstantiationContext
+import com.razz.eva.uow.PersistOrder
+import com.razz.eva.uow.Persisting
+import com.razz.eva.uow.Retry.StaleRecordFixedRetry
+import com.razz.eva.uow.TestPrincipal
+import com.razz.eva.uow.UnitOfWorkExecutor
+import com.razz.eva.uow.WriteTxScope
+import com.razz.eva.uow.guarded.Fixtures.department
+import com.razz.eva.uow.guarded.Fixtures.employee
+import com.razz.eva.uow.guarded.Fixtures.proof
+import com.razz.eva.uow.guarded.Proven.Companion.proven
+import com.razz.eva.uow.params.kotlinx.KotlinxParamsSerializer
+import io.kotest.assertions.throwables.shouldThrow
+import io.kotest.core.spec.style.FunSpec
+import io.kotest.matchers.shouldBe
+import io.kotest.matchers.types.shouldBeSameInstanceAs
+import io.mockk.clearMocks
+import io.mockk.coEvery
+import io.mockk.coVerify
+import io.mockk.mockk
+import io.opentelemetry.api.common.AttributeKey
+import io.opentelemetry.sdk.testing.exporter.InMemoryMetricReader
+import io.opentelemetry.sdk.testing.exporter.InMemorySpanExporter
+import kotlinx.coroutines.currentCoroutineContext
+import java.time.Duration.ofMillis
+import kotlin.reflect.KClass
+
+/** A chain of guarded units of work run by the executor: one write, one row, and a retry of the whole chain. */
+class ComposedExecutorSpec : FunSpec({
+
+    val clock = fixedUTC(millisUTC().instant())
+    val home = department("Home")
+    val away = department("Away")
+    val employees = mockk<ModelRepository<EmployeeId, Employee>>()
+    val departments = mockk<ModelRepository<DepartmentId, Department<*>>>()
+    val aggregates = mockk<ModelRepository<DepartmentId, DeptAggregate<*>>>()
+    val events = mutableListOf<UowEvent>()
+    var transactions = 0
+    val serializer = KotlinxParamsSerializer()
+    val metricReader = InMemoryMetricReader.create()
+    val spanExporter = InMemorySpanExporter.create()
+    val uowx = UnitOfWorkExecutor(
+        listOf(),
+        Persisting(
+            transactionManager = WithCtxConnectionTransactionManager(beforeTxn = { transactions++ }),
+            modelRepos = ModelRepos(
+                Employee::class hasRepo employees,
+                Department::class hasRepo departments,
+                DeptAggregate::class hasRepo aggregates,
+            ),
+            entityRepos = EntityRepos(),
+            eventRepository = object : EventRepository {
+                override suspend fun add(uowEvent: UowEvent) {
+                    events += uowEvent
+                }
+            },
+            paramsSerializer = serializer,
+        ),
+        clock,
+        OpenTelemetryTestConfiguration.create(spanExporter = spanExporter, metricReader = metricReader),
+    )
+    val retrying = StaleRecordFixedRetry(1, ofMillis(0))
+    val stale = { e: Model<*, *> -> StaleRecordException(setOf(e.id()), "employees") }
+
+    beforeTest {
+        clearMocks(employees, departments, aggregates)
+        coEvery { employees.update(any(), any<Employee>()) } answers { secondArg() }
+        coEvery { employees.update(any(), any<List<Employee>>()) } answers { secondArg() }
+        coEvery { employees.touch(any(), any<Employee>()) } answers { secondArg() }
+        coEvery { departments.update(any(), any<Department<*>>()) } answers { secondArg() }
+        coEvery { departments.touch(any(), any<Department<*>>()) } answers { secondArg() }
+        coEvery { aggregates.update(any(), any<DeptAggregate<*>>()) } answers { secondArg() }
+        events.clear()
+        transactions = 0
+    }
+
+    // A guarded unit of a chain: [body] writes, under the application's one Guarding unless the test gives another.
+    fun unit(
+        name: String,
+        configuration: Configuration = Configuration.default(),
+        guarding: Guarding = EmployeesGuarded,
+        unguarded: Set<KClass<out Model<*, *>>> = setOf(Department::class, DeptAggregate::class),
+        body: suspend GuardedChangesDsl<TestProof<*>>.(StepParams) -> Any,
+    ) = { ctx: ExecutionContext ->
+        object : GuardedUnitOfWork<TestPrincipal, TestProof<*>, StepParams, Any>(
+            ctx, configuration, guarding, unguarded,
+        ) {
+            override fun name() = name
+            override suspend fun tryPerform(principal: TestPrincipal, params: StepParams) = changes { body(params) }
+            override suspend fun onFailure(attempt: FailedAttempt, params: StepParams, ex: PersistenceException) =
+                "answered by $name"
+        }
+    }
+    fun moves(name: String, configuration: Configuration = Configuration.default()) =
+        unit(name, configuration) { p -> update(checkNotNull(p.employee).model()) { changeDepartment(away) } }
+    fun InstantiationContext.proving(target: Employee, reloaded: Employee = target) =
+        StepParams(proven(proof(target)) { reloaded })
+    fun at(version: Long, e: Employee) =
+        Employee(e.id(), e.name, e.departmentId, e.email, e.ration, persistentState(version(version), null))
+    fun refusedBy(who: String, model: Model<*, *>) = "$who may not read or register ${model.id().stringValue()}: an " +
+        "earlier unit of this chain changed it. A chain decides and writes each guarded model in one unit: write it " +
+        "in the unit that changed it"
+    fun noWrites() {
+        coVerify(exactly = 0) { employees.update(any(), any<Employee>()) }
+        coVerify(exactly = 0) { employees.update(any(), any<List<Employee>>()) }
+        coVerify(exactly = 0) { employees.touch(any(), any<Employee>()) }
+        coVerify(exactly = 0) { departments.update(any(), any<Department<*>>()) }
+        coVerify(exactly = 0) { departments.touch(any(), any<Department<*>>()) }
+        events shouldBe listOf()
+    }
+    fun counted(metric: String, uowName: String): Long = metricReader.collectAllMetrics()
+        .filter { it.name == metric }
+        .flatMap { it.longSumData.points }
+        .filter { it.attributes.get(AttributeKey.stringKey("uow.name")) == uowName }
+        .sumOf { it.value }
+
+    context("one write") {
+        test("two steps write once, in one transaction, under one row whose params list both units") {
+            val x = employee(department = home.id())
+            val y = employee(department = home.id())
+            val built = mutableListOf<StepParams>()
+            val (first, second) = uowx.compose(TestPrincipal, null)
+                .then(moves("First")) { proving(x).also { built += it } }
+                .then(moves("Second")) { proving(y).also { built += it } }
+                .execute()
+            transactions shouldBe 1
+            val row = events.single()
+            row.uowName shouldBe UowName("First")
+            row.idempotencyKey shouldBe null
+            row.params shouldBe "{\"steps\":[" +
+                "{\"uow\":\"First\",\"params\":${serializer.serialize(built[0])}}," +
+                "{\"uow\":\"Second\",\"params\":${serializer.serialize(built[1])}}]}"
+            row.modelEvents.map { it.second } shouldBe listOf(
+                DepartmentChanged(x.id(), home.id(), away.id()),
+                DepartmentChanged(y.id(), home.id(), away.id()),
+            )
+            (first as Employee).id() shouldBe x.id()
+            (second as Employee).id() shouldBe y.id()
+            coVerify(exactly = 2) { employees.update(any(), any<Employee>()) }
+        }
+
+        test("the row escapes a unit's name") {
+            val x = employee(department = home.id())
+            var built: StepParams? = null
+            uowx.compose(TestPrincipal, null)
+                .then(moves("Moves \"quoted\" \\ back")) { proving(x).also { built = it } }
+                .execute()
+            events.single().params shouldBe "{\"steps\":[{\"uow\":\"Moves \\\"quoted\\\" \\\\ back\",\"params\":" +
+                "${serializer.serialize(checkNotNull(built))}}]}"
+        }
+
+        test("an explicit name goes on the row, the span and the timer; by default the first unit's name does") {
+            val x = employee(department = home.id())
+            uowx.compose(TestPrincipal, null, "Named").then(moves("First")) { proving(x) }.execute()
+            events.single().uowName shouldBe UowName("Named")
+            spanExporter.finishedSpanItems.count { it.name == "Named" } shouldBe 1
+            metricReader.collectAllMetrics()
+                .filter { it.name == "uow.timer" }
+                .flatMap { it.histogramData.points }
+                .count { it.attributes.get(AttributeKey.stringKey("uow.name")) == "Named" } shouldBe 1
+        }
+
+        test("the model.event counter counts each event once, under the chain's name, through a retry") {
+            val x = employee(department = home.id())
+            val y = employee(department = home.id())
+            coEvery { employees.update(any(), any<Employee>()) } throws stale(x) andThenAnswer { secondArg() }
+            uowx.compose(TestPrincipal, retrying, "Counted")
+                .then(moves("CountedFirst")) { proving(x) }
+                .then(moves("CountedSecond")) { proving(y) }
+                .execute()
+            counted("model.event", "Counted") shouldBe 2
+            counted("model.event", "CountedFirst") shouldBe 0
+            counted("model.event", "CountedSecond") shouldBe 0
+        }
+
+        test("an empty thenEach runs no unit: the chain writes the first step only, and the step's result is empty") {
+            val x = employee(department = home.id())
+            val (first, none) = uowx.compose(TestPrincipal, null)
+                .then(moves("First")) { proving(x) }
+                .thenEach({ listOf<Employee>() }, moves("Each")) { e -> proving(e) }
+                .execute()
+            (first as Employee).id() shouldBe x.id()
+            none shouldBe listOf()
+            events.single().params shouldBe "{\"steps\":[{\"uow\":\"First\",\"params\":" +
+                "{\"employee\":{\"action\":\"test.write\",\"target\":\"${x.id().stringValue()}\"}}}]}"
+        }
+    }
+
+    context("every attempt reads from the primary and decides again") {
+        test("items and every params lambda run under the primary connection flag") {
+            val x = employee(department = home.id())
+            val y = employee(department = home.id())
+            val flagged = mutableListOf<Boolean>()
+            suspend fun seen() = flagged.add(currentCoroutineContext()[PrimaryConnectionRequiredFlag] != null)
+            seen()
+            uowx.compose(TestPrincipal, null)
+                .then(moves("First")) { seen().let { proving(x) } }
+                .thenEach({ seen().let { listOf(y) } }, moves("Each")) { e -> seen().let { proving(e) } }
+                .execute()
+            flagged shouldBe listOf(false, true, true, true)
+        }
+
+        test("a retry lists the items again, wraps a proof first wrapped there, and writes the item it listed") {
+            val x = employee(department = home.id())
+            val y = employee(department = home.id())
+            val z = employee(department = home.id())
+            var listings = 0
+            val written = mutableListOf<EmployeeId>()
+            coEvery { employees.update(any(), any<Employee>()) } throws stale(x) andThenAnswer {
+                secondArg<Employee>().also { written += it.id() }
+            }
+            val (_, each) = uowx.compose(TestPrincipal, retrying)
+                .then(moves("First")) { proving(x) }
+                .thenEach({ if (listings++ == 0) listOf(y) else listOf(y, z) }, moves("Each")) { e -> proving(e) }
+                .execute()
+            listings shouldBe 2
+            written shouldBe listOf(x.id(), y.id(), z.id())
+            each.map { (it as Employee).id() } shouldBe listOf(y.id(), z.id())
+        }
+
+        test("on a retry the first step's proof reloads, and checkAgain runs on what it reloaded") {
+            val x = employee(department = home.id())
+            val reloaded = employee(id = x.id(), department = home.id())
+            val proof = proof(x)
+            coEvery { employees.update(any(), any<Employee>()) } throws stale(x) andThenAnswer { secondArg() }
+            uowx.compose(TestPrincipal, retrying)
+                .then(moves("First")) { StepParams(proven(proof) { reloaded }) }
+                .execute()
+            proof.checkedAgain shouldBe listOf(reloaded)
+        }
+
+        test("when the retries run out the chain rethrows, and no unit's onFailure runs") {
+            val x = employee(department = home.id())
+            coEvery { employees.update(any(), any<Employee>()) } throws stale(x)
+            shouldThrow<StaleRecordException> {
+                uowx.compose(TestPrincipal, retrying).then(moves("First")) { proving(x) }.execute()
+            }
+            coVerify(exactly = 2) { employees.update(any(), any<Employee>()) }
+        }
+    }
+
+    context("proofs") {
+        test("a Proven an earlier step built is refused by the later step, and nothing is written") {
+            val x = employee(department = home.id())
+            var kept: StepParams? = null
+            shouldThrow<IllegalStateException> {
+                uowx.compose(TestPrincipal, null)
+                    .then(unit("First") { p -> notChanged(checkNotNull(p.employee).model()) }) {
+                        proving(x).also { kept = it }
+                    }
+                    .then(unit("Second") { p -> notChanged(checkNotNull(p.employee).model()) }) { checkNotNull(kept) }
+                    .execute()
+            }.message shouldBe "Second cannot read the Proven for ${x.id().stringValue()}: its params were built in " +
+                "another attempt or another run. Build them in the params lambda of the execute call that runs this " +
+                "unit of work. In a spec, run it with `{ ctx -> MyUow(ctx, ...) }.firstAttempt(principal) { params }`"
+            noWrites()
+        }
+
+        test("a Proven an earlier attempt built is refused on the retry, before it writes again") {
+            val x = employee(department = home.id())
+            var kept: StepParams? = null
+            coEvery { employees.update(any(), any<Employee>()) } throws stale(x)
+            shouldThrow<IllegalStateException> {
+                uowx.compose(TestPrincipal, retrying)
+                    .then(moves("First")) { kept ?: proving(x).also { kept = it } }
+                    .execute()
+            }.message shouldBe "First cannot read the Proven for ${x.id().stringValue()}: its params were built in " +
+                "another attempt or another run. Build them in the params lambda of the execute call that runs this " +
+                "unit of work. In a spec, run it with `{ ctx -> MyUow(ctx, ...) }.firstAttempt(principal) { params }`"
+            coVerify(exactly = 1) { employees.update(any(), any<Employee>()) }
+        }
+
+        test("one proof in two units of one attempt is refused with the within-attempt text") {
+            val x = employee(department = home.id())
+            val y = employee(department = home.id())
+            val shared = proof(x)
+            shouldThrow<IllegalStateException> {
+                uowx.compose(TestPrincipal, null)
+                    .then(moves("First")) { StepParams(proven(shared) { x }) }
+                    .then(moves("Second")) { StepParams(proven(shared) { y }) }
+                    .execute()
+            }.message shouldBe "This proof for test.write already runs a unit of work in this attempt. One proof " +
+                "runs one unit of work: get a proof for each"
+            noWrites()
+        }
+
+        test("a proof another run used is refused with today's text, word for word") {
+            val x = employee(department = home.id())
+            val used = proof(x)
+            uowx.compose(TestPrincipal, null).then(moves("First")) { StepParams(proven(used) { x }) }.execute()
+            clearMocks(employees)
+            events.clear()
+            shouldThrow<IllegalStateException> {
+                uowx.compose(TestPrincipal, null).then(moves("First")) { StepParams(proven(used) { x }) }.execute()
+            }.message shouldBe "This proof for test.write was already used to run a unit of work. One proof runs " +
+                "one unit of work: get a new proof for another run"
+            events shouldBe listOf()
+        }
+
+        test("a proof issued for another principal is refused before any repository call") {
+            val x = employee(department = home.id())
+            val y = employee(department = home.id())
+            shouldThrow<IllegalStateException> {
+                uowx.compose(TestPrincipal, null)
+                    .then(moves("First")) { proving(x) }
+                    .then(moves("Second")) { StepParams(proven(TestProof(OtherPrincipal, y) { }) { y }) }
+                    .execute()
+            }.message shouldBe "The proof for test.write on ${y.id().stringValue()} was issued for another " +
+                "principal than the one this unit of work runs under. Run it under the proof's principal"
+            noWrites()
+        }
+    }
+
+    context("what a chain refuses before a unit's block runs") {
+        test("a unit that holds another Guarding than the first unit's") {
+            val x = employee(department = home.id())
+            var performed = false
+            shouldThrow<IllegalStateException> {
+                uowx.compose(TestPrincipal, null)
+                    .then(moves("First")) { proving(x) }
+                    .then(unit("Other", guarding = Guarding(Employee::class)) { performed = true; "other" }) {
+                        StepParams(null)
+                    }
+                    .execute()
+            }.message shouldBe "Other holds another Guarding than the first unit of its chain. The units of a chain " +
+                "share one Guarding, the application's"
+            performed shouldBe false
+            noWrites()
+        }
+
+        test("a unit configured with FULL_UOW, or without roundtripped results") {
+            val x = employee(department = home.id())
+            shouldThrow<IllegalStateException> {
+                uowx.compose(TestPrincipal, null)
+                    .then(moves("Full", Configuration(writeTxScope = WriteTxScope.FULL_UOW))) { proving(x) }
+                    .execute()
+            }.message shouldBe "Full is configured with WriteTxScope.FULL_UOW, and a chain writes in one " +
+                "transaction opened for the flush: run it with execute, or configure it with WriteTxScope.FLUSH"
+            shouldThrow<IllegalStateException> {
+                uowx.compose(TestPrincipal, null)
+                    .then(moves("Raw", Configuration(returnRoundtrippedModels = false))) { proving(x) }
+                    .execute()
+            }.message shouldBe "Raw is configured with returnRoundtrippedModels = false, and a chain returns every " +
+                "result roundtripped: run it with execute, or drop that setting"
+            noWrites()
+        }
+
+        test("a unit whose params carry an idempotency key") {
+            var performed = false
+            val keyed = { ctx: ExecutionContext ->
+                object : GuardedUnitOfWork<TestPrincipal, TestProof<*>, KeyedStepParams, String>(
+                    ctx, Configuration.default(), EmployeesGuarded, setOf(Department::class),
+                ) {
+                    override fun name() = "Keyed"
+                    override suspend fun tryPerform(principal: TestPrincipal, params: KeyedStepParams) =
+                        changes { performed = true; notChanged(home); "keyed" }
+                }
+            }
+            shouldThrow<IllegalStateException> {
+                uowx.compose(TestPrincipal, null).then(keyed) { KeyedStepParams() }.execute()
+            }.message shouldBe "Keyed carries an idempotency key, and a chain writes one row for all its units: run " +
+                "it with execute, or drop the key"
+            performed shouldBe false
+            noWrites()
+        }
+    }
+
+    context("locks") {
+        test("a later unit that reads a guarded model an earlier unit changed is refused before any repository call") {
+            val x = employee(department = home.id())
+            shouldThrow<ChainOverlapException> {
+                uowx.compose(TestPrincipal, null)
+                    .then(moves("First")) { proving(x) }
+                    .then(moves("Second")) { proving(x) }
+                    .execute()
+            }.message shouldBe refusedBy("Second", x)
+            noWrites()
+        }
+
+        test("an earlier unit's aggregate owning a guarded model it changed commits beside a later unit's write") {
+            val x = employee(department = home.id())
+            val y = employee(department = home.id())
+            val owner = DeptAggregate(
+                randomDepartmentId(), "Owner", randomEmployeeId(), 1, BUBALEH, listOf<Employee>(),
+                persistentState(V1, null),
+            )
+            uowx.compose(TestPrincipal, null)
+                .then(unit("Owns") { p ->
+                    val moved = update(checkNotNull(p.employee).model()) { changeDepartment(away) }
+                    update(
+                        DeptAggregate(
+                            owner.id(), "Owner", owner.boss, 1, BUBALEH, listOf(moved), persistentState(V1, null),
+                        )
+                            .rename("Renamed"),
+                    )
+                    moved
+                }) { proving(x) }
+                .then(moves("Second")) { proving(y) }
+                .execute()
+            transactions shouldBe 1
+            coVerify(exactly = 2) { employees.update(any(), any<Employee>()) }
+            coVerify(exactly = 1) { aggregates.update(any(), any<DeptAggregate<*>>()) }
+        }
+
+        test("a model an earlier unit kept, updated by a later unit, comes back written in the first unit's result") {
+            val x = employee(department = home.id())
+            val written = employee(id = x.id(), department = away.id())
+            coEvery { employees.update(any(), any<Employee>()) } returns written
+            val (kept, moved) = uowx.compose(TestPrincipal, null)
+                .then(unit("Keeps") { p -> notChanged(checkNotNull(p.employee).model()) }) { proving(x) }
+                .then(moves("Moves")) { proving(x) }
+                .execute()
+            coVerify(exactly = 1) { employees.update(any(), any<Employee>()) }
+            kept shouldBeSameInstanceAs written
+            moved shouldBeSameInstanceAs written
+        }
+    }
+
+    context("results") {
+        val orphan = OrphanedDepartment(randomDepartmentId(), "Orphan", 1, BUBALEH, persistentState(V1, null))
+        val boss = employee(department = orphan.id())
+        fun adopts(name: String) = unit(name) { update(orphan) { addBoss(boss) } }
+
+        test("a bare result whose model a later unit moved to another class is refused before any repository call") {
+            shouldThrow<IllegalStateException> {
+                uowx.compose(TestPrincipal, null)
+                    .then(unit("Keeps") { notChanged(orphan) }) { StepParams(null) }
+                    .then(adopts("Adopts")) { StepParams(null) }
+                    .execute()
+            }.message shouldBe "Keeps returns model [${orphan.id().stringValue()}] as a OrphanedDepartment, and a " +
+                "later unit of its chain left it a OwnedDepartment, which the result would not hold. Build the " +
+                "result with roundtrip { }, asking for a type both share"
+            noWrites()
+        }
+
+        test("the same for a list, the known limit: the declared type would admit the state the chain wrote") {
+            shouldThrow<IllegalStateException> {
+                uowx.compose(TestPrincipal, null)
+                    .then(unit("Keeps") { listOf<Department<*>>(notChanged(orphan)) }) { StepParams(null) }
+                    .then(adopts("Adopts")) { StepParams(null) }
+                    .execute()
+            }.message shouldBe "Keeps returns model [${orphan.id().stringValue()}] as a OrphanedDepartment, and a " +
+                "later unit of its chain left it a OwnedDepartment, which the result would not hold. Build the " +
+                "result with roundtrip { }, asking for a type both share"
+            noWrites()
+        }
+
+        test("a pair of models without roundtrip { } is refused; with it, the pair comes back written") {
+            val x = employee(department = home.id())
+            val written = employee(id = x.id(), department = away.id())
+            coEvery { employees.update(any(), any<Employee>()) } returns written
+            shouldThrow<IllegalStateException> {
+                uowx.compose(TestPrincipal, null)
+                    .then(unit("Pairs") { p ->
+                        update(checkNotNull(p.employee).model()) { changeDepartment(away) } to "moved"
+                    }) { proving(x) }
+                    .execute()
+            }.message shouldBe "Pairs returns models in a container the default roundtrip does not rebuild, so they " +
+                "would come back as they were before the write. In a chain, build such a result with roundtrip { }"
+            noWrites()
+            val result = uowx.compose(TestPrincipal, null)
+                .then(unit("Pairs") { p ->
+                    val moved = update(checkNotNull(p.employee).model()) { changeDepartment(away) }
+                    roundtrip { lookup -> lookup(moved) to "moved" }
+                }) { proving(x) }
+                .execute()
+            result shouldBe (written to "moved")
+            (result as Pair<*, *>).first shouldBeSameInstanceAs written
+        }
+    }
+
+    context("versions across units") {
+        test("a touch at one version and an update at the next retry, and the retry writes once at one version") {
+            val x = employee(department = home.id())
+            val moved = at(2, x)
+            val updated = mutableListOf<Employee>()
+            coEvery { employees.update(any(), any<Employee>()) } answers {
+                secondArg<Employee>().also { updated += it }
+            }
+            uowx.compose(TestPrincipal, retrying)
+                .then(unit("Touches") { p -> touch(checkNotNull(p.employee).model()) }) { proving(x, moved) }
+                .then(moves("Moves")) { proving(moved) }
+                .execute()
+            updated.map { it.version() } shouldBe listOf(version(2))
+            coVerify(exactly = 0) { employees.touch(any(), any<Employee>()) }
+            events.single().modelEvents.map { it.second } shouldBe listOf(
+                DepartmentChanged(x.id(), home.id(), away.id()),
+            )
+        }
+
+        for (order in listOf(PersistOrder.Registration, PersistOrder.Unspecified)) {
+            test("an unguarded model touched, updated at another version and extended again still fails, in $order") {
+                val dept: Department<*> = department("Touched")
+                val reread: Department<*> = OrphanedDepartment(
+                    dept.id(), dept.name, dept.headcount, dept.ration, persistentState(version(2), null),
+                )
+                val configuration = Configuration(persistOrder = order)
+                val failed = shouldThrow<StaleRecordException> {
+                    uowx.compose(TestPrincipal, null)
+                        .then(unit("First", configuration) { touch(dept) }) { StepParams(null) }
+                        .then(unit("Second", configuration) { update(reread) { rename("Second") } }) {
+                            StepParams(null)
+                        }
+                        .then(unit("Third", configuration) {
+                            val held = roundtrip { p -> p(reread) }
+                            update(held) { rename("Third") }
+                        }) { StepParams(null) }
+                        .execute()
+                }
+                failed.modelIds shouldBe setOf(dept.id())
+                failed.tableName shouldBe "OrphanedDepartment"
+                noWrites()
+            }
+        }
+    }
+
+    context("persist order") {
+        fun ordered(order: PersistOrder) = Configuration(persistOrder = order)
+
+        test("Unspecified with Registration writes in registration order, one row after the other") {
+            val x = employee(department = home.id())
+            val y = employee(department = home.id())
+            uowx.compose(TestPrincipal, null)
+                .then(moves("First", ordered(PersistOrder.Unspecified))) { proving(x) }
+                .then(moves("Second", ordered(PersistOrder.Registration))) { proving(y) }
+                .execute()
+            coVerify(exactly = 2) { employees.update(any(), any<Employee>()) }
+            coVerify(exactly = 0) { employees.update(any(), any<List<Employee>>()) }
+        }
+
+        test("Unspecified throughout writes unordered, in batches") {
+            val x = employee(department = home.id())
+            val y = employee(department = home.id())
+            uowx.compose(TestPrincipal, null)
+                .then(moves("First", ordered(PersistOrder.Unspecified))) { proving(x) }
+                .then(moves("Second", ordered(PersistOrder.Unspecified))) { proving(y) }
+                .execute()
+            coVerify(exactly = 0) { employees.update(any(), any<Employee>()) }
+            coVerify(exactly = 1) { employees.update(any(), any<List<Employee>>()) }
+        }
+
+        test("one custom order is kept; two different ones, or one beside Unspecified, are refused before the write") {
+            val x = employee(department = home.id())
+            val y = employee(department = home.id())
+            val byId = PersistOrder.Custom { a, b -> a.id().stringValue().compareTo(b.id().stringValue()) }
+            val reversed = PersistOrder.Custom { a, b -> b.id().stringValue().compareTo(a.id().stringValue()) }
+            val written = mutableListOf<EmployeeId>()
+            coEvery { employees.update(any(), any<Employee>()) } answers {
+                secondArg<Employee>().also { written += it.id() }
+            }
+            uowx.compose(TestPrincipal, null)
+                .then(moves("First", ordered(byId))) { proving(x) }
+                .then(moves("Second", ordered(PersistOrder.Registration))) { proving(y) }
+                .execute()
+            written shouldBe listOf(x.id(), y.id()).sortedBy { it.stringValue() }
+            clearMocks(employees)
+            events.clear()
+            for (other in listOf(reversed, PersistOrder.Unspecified)) {
+                shouldThrow<IllegalStateException> {
+                    uowx.compose(TestPrincipal, null)
+                        .then(moves("First", ordered(byId))) { proving(employee(department = home.id())) }
+                        .then(moves("Second", ordered(other))) { proving(employee(department = home.id())) }
+                        .execute()
+                }.message shouldBe "First writes in one order, and its units carry [$byId, $other]. Give its units " +
+                    "one PersistOrder.Custom, a named object or a data class, or none"
+                noWrites()
+            }
+        }
+    }
+})

@@ -1,5 +1,6 @@
 package com.razz.eva.uow
 
+import com.razz.eva.IdempotencyKey
 import com.razz.eva.domain.Model
 import com.razz.eva.domain.Principal
 import com.razz.eva.events.EventPublisher
@@ -60,6 +61,58 @@ class Persisting(
         now: Instant,
         persistOrder: PersistOrder,
         connectionMode: ConnectionMode,
+    ): Pair<UowEvent, List<Model<*, *>>> = persist(
+        uowName = uowName,
+        params = { paramsSerializer.serialize(params) },
+        idempotencyKey = params.idempotencyKey,
+        principal = principal,
+        modelChanges = modelChanges,
+        entityChanges = entityChanges,
+        now = now,
+        persistOrder = persistOrder,
+        connectionMode = connectionMode,
+    )
+
+    /**
+     * Persists the changes of a chain under [uowName], with one row whose params list every unit that ran, in run
+     * order: `{"steps":[{"uow":<name>,"params":<params>}, ...]}`, each unit's params as the [ParamsSerializer] wrote
+     * them.
+     */
+    internal suspend fun persist(
+        uowName: String,
+        steps: List<PersistedStep<*>>,
+        principal: Principal<*>,
+        modelChanges: List<ModelChange>,
+        entityChanges: Collection<EntityChange>,
+        now: Instant,
+        persistOrder: PersistOrder,
+        connectionMode: ConnectionMode,
+    ): Pair<UowEvent, List<Model<*, *>>> = persist(
+        uowName = uowName,
+        params = {
+            steps.joinToString(separator = ",", prefix = "{\"steps\":[", postfix = "]}") { step ->
+                "{\"uow\":${jsonString(step.uowName)},\"params\":${step.serialized(paramsSerializer)}}"
+            }
+        },
+        idempotencyKey = null,
+        principal = principal,
+        modelChanges = modelChanges,
+        entityChanges = entityChanges,
+        now = now,
+        persistOrder = persistOrder,
+        connectionMode = connectionMode,
+    )
+
+    private suspend fun persist(
+        uowName: String,
+        params: () -> String,
+        idempotencyKey: IdempotencyKey?,
+        principal: Principal<*>,
+        modelChanges: List<ModelChange>,
+        entityChanges: Collection<EntityChange>,
+        now: Instant,
+        persistOrder: PersistOrder,
+        connectionMode: ConnectionMode,
     ): Pair<UowEvent, List<Model<*, *>>> {
         val (uowEvent, flushed) = inTransaction(now, persistOrder, connectionMode) { persisting, startedAt ->
             // taken before the sort: events keep registration order whatever order the rows are written in
@@ -75,12 +128,25 @@ class Persisting(
                 uowName = UowName(uowName),
                 principal = principal,
                 modelEvents = events.map { ModelEventId.random() to it },
-                idempotencyKey = params.idempotencyKey,
-                params = paramsSerializer.serialize(params),
+                idempotencyKey = idempotencyKey,
+                params = params(),
                 occurredAt = startedAt,
             )
         }
         return uowEvent to flushed
+    }
+
+    private fun jsonString(value: String): String = buildString {
+        append('"')
+        for (char in value) {
+            when {
+                char == '"' -> append("\\\"")
+                char == '\\' -> append("\\\\")
+                char < ' ' -> append("\\u%04x".format(char.code))
+                else -> append(char)
+            }
+        }
+        append('"')
     }
 
     internal suspend fun publish(uowEvent: UowEvent) {
@@ -141,4 +207,12 @@ class Persisting(
             flushed.flatten()
         }
     }
+}
+
+/** One unit a chain ran, for the chain's row: its name and the params it ran with. */
+internal class PersistedStep<PARAMS : UowParams<PARAMS>>(
+    val uowName: String,
+    private val params: PARAMS,
+) {
+    fun serialized(serializer: ParamsSerializer): String = serializer.serialize(params)
 }
