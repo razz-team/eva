@@ -255,6 +255,34 @@ internal class ChangesAccumulator private constructor(
         }
     }
 
+    /**
+     * Registers [model], read and not changed, so that its write moves the stored version on and fails if another
+     * write moved it first. [model] must be persisted and clean: a touch writes no field, so it would drop a write.
+     * An inherited id keeps its change, except a claim, which becomes this touch: an update already checks its
+     * version, an add has no row to touch, and a touch is there already.
+     */
+    internal fun <MID : ModelId<out Comparable<*>>, E : ModelEvent<MID>, M : Model<MID, E>>
+    touching(model: M) {
+        checkOpen()
+        require(model.isPersisted()) {
+            "Attempted to touch ${if (model.isNew()) "new" else "changed"} model [${model.id().stringValue()}]. A " +
+                "touch writes only the version, so the model's write would be dropped. Register a new model with " +
+                "add and a changed one with update"
+        }
+        val held = modelChanges[model.id()]
+        if (held == null || !isInherited(model.id())) {
+            registering(TouchModel(model))
+            return
+        }
+        when (held) {
+            is NoopModel -> {
+                modelChanges[model.id()] = TouchModel(model)
+                wrote()
+            }
+            is AddModel<*, *>, is UpdateModel<*, *>, is TouchModel<*, *> -> Unit
+        }
+    }
+
     internal fun changeFor(modelId: ModelId<out Comparable<*>>): ModelChange? = modelChanges[modelId]
 
     // The instance an aggregate registered here owns for modelId. It walks owned models without the
@@ -360,6 +388,15 @@ internal class ChangesAccumulator private constructor(
                 val persistsAs = known[child.id()]
                 if (persistsAs != null && child.isCoveredBy(persistsAs)) continue
                 val claimedUnchanged = modelChanges[child.id()] is NoopModel
+                // Inside one block a touch pins the version it was read at. Across the units of a chain the
+                // executor compares versions instead, and retries.
+                val touched = modelChanges[child.id()] as? TouchModel<*, *>
+                check(touched == null || isInherited(child.id()) || child.version() == touched.model.version()) {
+                    "Aggregate [${model.id().stringValue()}] owns model [${child.id().stringValue()}] at version " +
+                        "${child.version().version}, and the block touched it at version " +
+                        "${touched?.model?.version()?.version}: one of them was read again. Put the touched " +
+                        "instance into the aggregate"
+                }
                 // An owned instance that is the later state of what its id persists as takes that entry's
                 // place, as a root does under composition: a child extended after a composed merge, or one
                 // owned by two aggregates, persists once, whichever owner comes first.

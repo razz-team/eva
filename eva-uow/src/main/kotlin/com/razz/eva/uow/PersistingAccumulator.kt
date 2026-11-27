@@ -33,6 +33,10 @@ internal sealed interface PersistingAccumulator : ModelPersisting, EntityPersist
             changes.add { context -> modelRepos.repoFor(model).update(context, model).let(::listOf) }
         }
 
+        override fun <ID : ModelId<out Comparable<*>>, M : Model<ID, *>> touch(model: M) {
+            changes.add { context -> modelRepos.repoFor(model).touch(context, model).let(::listOf) }
+        }
+
         override fun <E : CreatableEntity> add(entity: E) {
             changes.add { context ->
                 entityRepos.repoFor(entity).add(context, entity)
@@ -75,6 +79,7 @@ internal sealed interface PersistingAccumulator : ModelPersisting, EntityPersist
         private val entityDeletes: MutableMap<KClass<out DeletableEntity>, EntityBatch.Delete<*>> = mutableMapOf()
         private val entityKeyDeletes: MutableMap<KClass<out DeletableEntity>, EntityBatch.DeleteByKey<*, *>> =
             mutableMapOf()
+        private val touches: MutableList<FlushOperation> = mutableListOf()
 
         override fun <ID : ModelId<out Comparable<*>>, M : Model<ID, *>> add(model: M) {
             inserts.compute(model::class) { _, v ->
@@ -86,6 +91,11 @@ internal sealed interface PersistingAccumulator : ModelPersisting, EntityPersist
             updates.compute(model::class) { _, v ->
                 v?.with(model) ?: ModelBatch.Update(model)
             }
+        }
+
+        // one operation per model: a touch is rare, and the repository has no batched touch
+        override fun <ID : ModelId<out Comparable<*>>, M : Model<ID, *>> touch(model: M) {
+            touches.add { context -> modelRepos.repoFor(model).touch(context, model).let(::listOf) }
         }
 
         override fun <E : CreatableEntity> add(entity: E) {
@@ -129,7 +139,7 @@ internal sealed interface PersistingAccumulator : ModelPersisting, EntityPersist
                     }
                 }
             }
-            return modelOps + entityOps
+            return modelOps + touches + entityOps
         }
     }
 

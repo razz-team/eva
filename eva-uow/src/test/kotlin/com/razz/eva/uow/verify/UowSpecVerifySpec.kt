@@ -524,4 +524,39 @@ class UowSpecVerifySpec : BehaviorSpec({
             }
         }
     }
+
+    Given("A change touching a stored model") {
+        val kept = existingCreatedTestModel(randomTestModelId(), "kept", 7, V1)
+        val changes = ChangesAccumulator().apply { touching(kept) }.withResult("touched", null, Registration)
+
+        When("touches verifies it") {
+            var seen: TestModel? = null
+            changes verifyInOrder {
+                touches<TestModel> { seen = this }
+                returnsEq("touched")
+            }
+
+            Then("The block saw the touched model, which raised no event") {
+                seen shouldBe kept
+            }
+        }
+
+        When("Nothing verifies the touch") {
+            val verifying = { changes verifyInOrder { returnsEq("touched") } }
+
+            Then("verifyEnd fails on the touch left over") {
+                shouldThrow<IllegalStateException>(verifying).message shouldContain
+                    "No more model changes expected, but still present: [TouchModel(model="
+            }
+        }
+
+        When("updates is asked for the touch") {
+            val verifying = { changes verifyInOrder { updates<TestModel> { } } }
+
+            Then("It fails, naming the touch it found") {
+                shouldThrow<IllegalStateException>(verifying).message shouldContain
+                    "Expecting [UpdateModel] was [TouchModel(model="
+            }
+        }
+    }
 })

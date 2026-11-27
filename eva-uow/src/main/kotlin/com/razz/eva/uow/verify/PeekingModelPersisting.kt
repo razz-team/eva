@@ -18,6 +18,11 @@ internal class PeekingModelPersisting : ModelPersisting {
         currentModel = model
     }
 
+    override fun <ID : ModelId<out Comparable<*>>, M : Model<ID, *>> touch(model: M) {
+        require(currentModel == null)
+        currentModel = model
+    }
+
     fun peek(): Model<*, *> {
         val model = requireNotNull(currentModel)
         currentModel = null

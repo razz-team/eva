@@ -118,6 +118,13 @@ class ChangesDsl internal constructor(
         return model
     }
 
+    // Public in the guarded DSL only, which checks the model first.
+    internal fun <MID, E, M> touch(model: M): M
+        where M : Model<MID, E>, E : ModelEvent<MID>, MID : ModelId<out Comparable<*>> {
+        changes.touching(model)
+        return model
+    }
+
     fun <E : CreatableEntity> add(entity: E): E {
         changes.addingEntity(entity)
         return entity

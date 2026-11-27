@@ -15,6 +15,7 @@ import com.razz.eva.uow.DeleteEntityByKey
 import com.razz.eva.uow.EntityChange
 import com.razz.eva.uow.ModelChange
 import com.razz.eva.uow.NoopModel
+import com.razz.eva.uow.TouchModel
 import com.razz.eva.uow.UpdateEntity
 import com.razz.eva.uow.UpdateModel
 import com.razz.eva.uow.inWriteOrder
@@ -195,6 +196,11 @@ class UowSpec<R> private constructor(
         return verified
     }
 
+    /** Verifies the next registered change as a touched model: read, kept, and written only by its version. */
+    inline fun <reified M : Model<*, *>> touches(noinline verify: M.() -> Unit): M {
+        return verifyTouchedModel(verify)
+    }
+
     inline fun <reified E : ModelEvent<*>> emitsEq(expected: E) {
         emits<E> {
             check(expected == this) { "Got unexpected emit of [$this]" }
@@ -330,6 +336,22 @@ class UowSpec<R> private constructor(
                 peekingModelPersisting.peek()
             }
             else -> throw IllegalStateException("Expecting [UpdateModel] was [$next]")
+        }
+        @Suppress("UNCHECKED_CAST")
+        verify(model as M)
+        return model
+    }
+
+    @PublishedApi
+    internal fun <M : Model<*, *>> verifyTouchedModel(verify: (M) -> Unit): M {
+        val model = when (
+            val next = checkNotNull(modelChangeHistory.pollFirst()) { "Expecting [TouchModel] got nothing" }
+        ) {
+            is TouchModel<*, *> -> {
+                next.persist(peekingModelPersisting)
+                peekingModelPersisting.peek()
+            }
+            else -> throw IllegalStateException("Expecting [TouchModel] was [$next]")
         }
         @Suppress("UNCHECKED_CAST")
         verify(model as M)

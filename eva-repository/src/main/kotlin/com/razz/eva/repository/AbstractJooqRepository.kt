@@ -181,6 +181,32 @@ abstract class AbstractJooqRepository<ID, MID, M, ME, R>(
         }
     }
 
+    // The version is the only column set: record_updated_at stays, since nothing about the model changed.
+    protected suspend fun touchRecord(model: M): R {
+        require(model.isPersisted()) {
+            "Can touch only a stored model with no unsaved changes"
+        }
+        val updateQuery = dslContext.updateQuery(table).apply {
+            addValue(version, version.plus(1))
+            addConditions(tableId.eq(dbId(model.id())), version.eq(model.version().version), partitionCond(model))
+        }
+        val touched = wrapException(model) {
+            queryExecutor.executeStore(
+                dslContext = dslContext,
+                jooqQuery = updateQuery,
+                table = table,
+            )
+        }
+        return when (touched.size) {
+            0 -> throw StaleRecordException(model.id(), table.name)
+            1 -> touched.first()
+            else -> {
+                val type = model::class
+                throw JooqQueryException(updateQuery, touched, "Too many rows touched. Type: $type")
+            }
+        }
+    }
+
     protected suspend fun updateRecords(context: TransactionalContext, models: List<M>): List<R> {
         when {
             models.isEmpty() -> throw IllegalArgumentException("No models provided for update")

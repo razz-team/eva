@@ -26,7 +26,8 @@ import kotlin.reflect.KClass
  * limits. `update` accepts a model the block read from a [Proven] with [model], at the version it had when read, and
  * a model whose type the unit of work lists in `unguardedWrites`; it refuses every other model. `add` accepts every
  * new model. `update(model) { }` and `add { }` run their lambda with a [Witness], as the composable DSL's do, and check
- * the model as `update` and `add` do. A model an aggregate owns is checked as if the block registered it itself.
+ * the model as `update` and `add` do. [touch] accepts what `update` accepts, and writes only the version. A model an
+ * aggregate owns is checked as if the block registered it itself.
  * [execute] runs a child unit of work and refuses a child that registers a model of a guarded type ([Guarding]). It has
  * no entity functions: a child registers entities. [PF] is the proof type whose [Proven] fields the block can read.
  */
@@ -144,6 +145,19 @@ class GuardedChangesDsl<PF : Proof<*, *>> internal constructor(
         checkReadVersion(model)
         checkOwnedModels(model)
         dsl.notChanged(model)
+        return model
+    }
+
+    /**
+     * Registers [model], read and not changed, and has the write move its stored version on by one, so the write
+     * fails if another write changed the model after it was read. It writes no event. Use it for a model the block's
+     * decision depends on and does not change. `update` must accept [model], and [model] must have no unsaved changes.
+     */
+    fun <MID, E, M> touch(model: M): M
+        where M : Model<MID, E>, E : ModelEvent<MID>, MID : ModelId<out Comparable<*>> {
+        checkMayUpdate(model)
+        checkOwnedModels(model)
+        dsl.touch(model)
         return model
     }
 
