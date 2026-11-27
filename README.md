@@ -798,6 +798,12 @@ The witness itself is opt-in, but these changes reach every consumer:
 - **`Model.id()` is final.** `proven` and a retry's reload compare model ids, so a model cannot answer another id than the one it was built with. A model that overrides `id()` fails to compile: pass the id to the `Model` constructor instead.
 - **Recompile every module that declares a proof.** A proof compiled against 0.43 still links against 0.44, and fails on the first retry.
 
+#### Upgrading to 0.45: breaking changes
+
+- **`ModelRepository.touch` is a new abstract member.** The Jooq bases implement it. A repository that implements `ModelRepository` directly, a test double included, adds `touch(context, model)`: return the model as stored after its version moved on by one, or throw `StaleRecordException` if the stored version is not the model's.
+- **A proof runs one unit of work in each attempt of its run.** A retry now accepts a proof that no earlier attempt of its run wrapped, and reloads it, where 0.44 refused it with "was not wrapped with proven(...) in the first attempt". A proof wrapped twice in one attempt is refused with a new message: "This proof for ... already runs a unit of work in this attempt". A proof another run used is refused as before, with the same message.
+- **The params lambda of `execute` runs under the primary connection flag**, as `tryPerform` already did. The lambda cannot suspend, so it cannot read, and nothing it does changes.
+
 #### Returning persisted models with `roundtrip { }`
 
 When a UoW result is a single model or a collection of models, it is roundtripped through the database for you, so callers receive the flushed (version-bumped) instances. A data class that wraps several models is not roundtripped automatically. Use `roundtrip { p -> ... }` to build such a result: the lookup `p` resolves each model to its persisted instance by id.
@@ -830,6 +836,8 @@ A guarded unit of work writes a guarded model only with a proof that the applica
 - **The place that issues proofs**: where the application checks permissions. eva never creates a proof, and one proof runs one unit of work.
 
 The params carry each guarded model as a `Proven` field, created in the params lambda with `proven(proof) { reload }`. In the block, `params.x.model()` returns the proof's target on the first attempt, and on a retry the model `reload` returns, after `checkAgain` allowed it. A retry refuses a reload of another id or with unsaved changes, and a `checkAgain` that returns another instance than the one it was given. The block must `update` or `notChanged` each model it read, at the version it read, so the write fails if the stored model changed after the proof was issued. `update` refuses a model the block did not read that way, unless its type is listed in `unguardedWrites`, which cannot list a guarded type. A child run with `execute` may not register a guarded model, and a guarded unit of work never runs as a child.
+
+One proof runs one unit of work: the params of one attempt wrap it once, and only a later attempt of the same run may wrap it again. A proof wrapped twice in one attempt, or wrapped by another run, is refused when the params wrap it. A retry accepts a proof no earlier attempt of its run wrapped, and reloads it.
 
 ```kotlin
 object Move : Action { override val name = "employee.move" }
@@ -909,6 +917,40 @@ class MoveEmployeeUowSpec : UowShouldSpec({
     }
 })
 ```
+
+#### Touch: a model the decision depends on
+
+`touch(model)` in a guarded block registers a model the block read and did not change, and makes the write run `UPDATE ... SET version = version + 1 WHERE id = ? AND version = ?`. The write fails stale if another write changed the model after it was read, so a decision that depends on the model is not written over a state it did not see. It writes no event and no other column, `record_updated_at` included. `update` must accept the model, as for any write: read it with `model()`, or list its type in `unguardedWrites`. A model with unsaved changes is refused, because the touch would drop its write. A spec verifies it with `touches<M> { }`.
+
+```kotlin
+override suspend fun tryPerform(principal: Manager, params: Params) = changes {
+    val department = touch(params.department.model())
+    add { Employee.hire(params.name, department) }
+}
+```
+
+Touch a model only where a concurrent write to it must fail the decision: every unit that touches one row conflicts with every other write of that row.
+
+#### A chain of guarded units of work
+
+`uowx.compose(principal, retry)` runs guarded units of work one after the other and writes them in one transaction, with one `uow_events` row. `then(factory) { params }` adds one unit, `thenEach({ items }, factory) { item -> params }` adds one unit per item, and `execute()` returns the steps' results, nested left to right in pairs.
+
+```kotlin
+val (department, moved) = uowx.compose(manager, StaleRecordFixedRetry.DEFAULT)
+    .then(renameDepartment) { RenameDepartmentUow.Params(proven(departmentProof) { reloadDepartment() }, "Platform") }
+    .thenEach({ employees.ofDepartment(departmentId) }, moveEmployee) { employee ->
+        MoveEmployeeUow.Params(proven(proofFor(employee)) { reloadEmployee(employee) }, "moved with the department")
+    }
+    .execute()
+```
+
+- **Steps.** Every step is a guarded unit of work for the chain's principal type, and the chain starts with `then`; anything else does not compile. Each unit's block starts from the changes of the units before it. Its own `finish` judges it.
+- **Each attempt decides again.** Every lambda runs in each attempt, under the primary connection flag: a retry lists the items again from the primary, builds every params again and wraps every proof again. A proof can be issued inside a params lambda: only that unit reads it, in that attempt.
+- **One unit writes each guarded model.** When a later unit starts, the guarded models an earlier unit added or updated are locked. The later unit, and every child it composes, may not read one with `model()`, register it, or own another instance of it in an aggregate: that throws `ChainOverlapException` before anything is written. A guarded model an earlier unit only kept or touched stays shareable, and an unguarded model merges as composition merges it.
+- **One version per model.** Two units that registered one model at two versions decided on two stored states of it. The chain throws `StaleRecordException` before the write, and retries.
+- **Results.** Each step's result is built over the chain's changes, so a model one unit kept and a later unit changed comes back as written. A bare model and a collection of models are roundtripped; any other container of models needs `roundtrip { }`. A result whose model a later unit moved to another state class is refused before the write.
+- **Configuration.** The chain retries as a whole, with the `retry` given to `compose`, and rethrows when none is left; no unit's `onFailure` runs. It writes in `WriteTxScope.FLUSH`, in one order: one `PersistOrder.Custom` if any unit has one, `Unspecified` if every unit says so, and registration order otherwise. A unit configured with `FULL_UOW` or `returnRoundtrippedModels = false`, params with an idempotency key, and units that hold different `Guarding` instances are refused.
+- **The row.** It is named after the first unit, or `compose(principal, retry, name)` names it. Its `params` list every unit that ran, in run order: `{"steps":[{"uow":"RenameDepartmentUow","params":{...}},{"uow":"MoveEmployeeUow","params":{...}}]}`.
 
 ### Sagas
 
