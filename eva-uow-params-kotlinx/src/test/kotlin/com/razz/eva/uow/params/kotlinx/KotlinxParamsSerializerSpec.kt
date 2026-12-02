@@ -14,7 +14,6 @@ import io.kotest.assertions.throwables.shouldThrow
 import io.kotest.core.spec.style.ShouldSpec
 import io.kotest.matchers.shouldBe
 import io.kotest.matchers.string.shouldContain
-import kotlinx.serialization.Contextual
 import kotlinx.serialization.Serializable
 
 class KotlinxParamsSerializerSpec : ShouldSpec({
@@ -47,7 +46,7 @@ class KotlinxParamsSerializerSpec : ShouldSpec({
 
     @Serializable
     data class ParamsWithModelParam(
-        val employee: ModelParam<EmployeeId, @Contextual Employee>,
+        val employee: ModelParam<EmployeeId, Employee>,
     ) : UowParams<ParamsWithModelParam> {
         override fun serialization() = serializer()
     }
