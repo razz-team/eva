@@ -48,8 +48,8 @@ class ModelParam<MID : ModelId<out Comparable<*>>, M : Model<MID, *>> private co
     /**
      * Writes a [ModelParam] as its id, with the serializer of the id's run-time class, so a `ModelParam<MID, M>`
      * field needs no serializer for `M`. A serializer chosen for the id type at the field is not used: redact on the
-     * id class. An id class without a serializer fails the write, not the compile. It cannot decode: params are
-     * never read back.
+     * id class. An id class without a serializer fails the write, or the compile under eva's params compiler plugin.
+     * It cannot decode: params are never read back.
      */
     object Serializer : KSerializer<ModelParam<*, *>> {
 
