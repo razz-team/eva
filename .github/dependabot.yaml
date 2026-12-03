@@ -14,8 +14,3 @@ updates:
         patterns:
           - "*"
         update-types: [ "patch" ]
-      kotlin-minor:
-        patterns:
-          - "org.jetbrains.kotlin*"
-          - "org.jetbrains.kotlinx*"
-        update-types: [ "minor" ]
