@@ -4,6 +4,8 @@ updates:
   - package-ecosystem: "gradle"
     open-pull-requests-limit: 10
     directory: "/"
+    cooldown:
+      default-days: 2
     schedule:
       interval: "daily"
 
