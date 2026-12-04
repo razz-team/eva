@@ -60,7 +60,7 @@ class TouchSpec : FunSpec({
         val first = ChangesAccumulator()
         first.earlier()
         first.withResult(Unit, null, PersistOrder.Registration)
-        return ChangesAccumulator.seededFrom(first.handOff(mapOf()), "Later")
+        return ChangesAccumulator.seededFrom(first.handOffToNextUnit(mapOf()), "Later")
     }
     val once = "Change for a given model [%s] was already registered"
     fun registeredTwice(model: Model<*, *>) = once.format(model.id().stringValue())
@@ -284,7 +284,7 @@ class TouchSpec : FunSpec({
             )
             second.updating(reread.mutating { rename("Second") })
             second.withResult(Unit, null, PersistOrder.Registration)
-            val third = ChangesAccumulator.seededFrom(second.handOff(mapOf()), "Third")
+            val third = ChangesAccumulator.seededFrom(second.handOffToNextUnit(mapOf()), "Third")
             val held = third.changeFor(dept.id())?.model as OrphanedDepartment
             third.updating(held.mutating { rename("Third") })
             third.changesAtAnotherVersion().single().model.shouldBeInstanceOf<OrphanedDepartment>().name shouldBe
@@ -303,7 +303,7 @@ class TouchSpec : FunSpec({
             child.touching(x)
             parent.merging("Child", child.withResult(Unit, null, PersistOrder.Registration))
             parent.withResult(Unit, null, PersistOrder.Registration)
-            val later = ChangesAccumulator.seededFrom(parent.handOff(mapOf()), "Later")
+            val later = ChangesAccumulator.seededFrom(parent.handOffToNextUnit(mapOf()), "Later")
             later.updating(at(2, x).mutating { changeDepartment(away) })
             later.changesAtAnotherVersion().single().id shouldBe x.id()
         }
@@ -321,7 +321,7 @@ class TouchSpec : FunSpec({
             childSaw.merging("Child", seeing.withResult(Unit, null, PersistOrder.Registration))
             for (unit in listOf(parentSaw, childSaw)) {
                 unit.withResult(Unit, null, PersistOrder.Registration)
-                val later = ChangesAccumulator.seededFrom(unit.handOff(mapOf()), "Later")
+                val later = ChangesAccumulator.seededFrom(unit.handOffToNextUnit(mapOf()), "Later")
                 later.updating(at(2, x).mutating { changeDepartment(away) })
                 later.changesAtAnotherVersion().single().id shouldBe x.id()
             }
@@ -338,12 +338,12 @@ class TouchSpec : FunSpec({
         }
         test("one unit's own registrations are compared with no other: a unit alone writes what execute writes") {
             val x = employee()
-            val unit = ChangesAccumulator.seededFrom(ChangesAccumulator().handOff(mapOf()), "Unit")
+            val unit = ChangesAccumulator.seededFrom(ChangesAccumulator().handOffToNextUnit(mapOf()), "Unit")
             unit.claimingUnchanged(owning(x))
             unit.updating(at(2, x).mutating { changeDepartment(away) })
             unit.changesAtAnotherVersion() shouldBe listOf()
             unit.withResult(Unit, null, PersistOrder.Registration)
-            val later = ChangesAccumulator.seededFrom(unit.handOff(mapOf()), "Later")
+            val later = ChangesAccumulator.seededFrom(unit.handOffToNextUnit(mapOf()), "Later")
             later.changesAtAnotherVersion() shouldBe listOf()
         }
         test("a unit that saw a model at two versions decided on the first") {
@@ -385,7 +385,7 @@ class TouchSpec : FunSpec({
             later.merging("Other", other.withResult(Unit, null, PersistOrder.Registration))
             later.changesAtAnotherVersion().single().id shouldBe x.id()
             later.withResult(Unit, null, PersistOrder.Registration)
-            val next = ChangesAccumulator.seededFrom(later.handOff(mapOf()), "Next")
+            val next = ChangesAccumulator.seededFrom(later.handOffToNextUnit(mapOf()), "Next")
             next.changesAtAnotherVersion().single().id shouldBe x.id()
         }
     }

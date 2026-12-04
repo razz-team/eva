@@ -68,7 +68,7 @@ class ChainLocksSpec : FunSpec({
         val context = ExecutionContext(
             clock,
             OpenTelemetry.noop(),
-            inheritedChanges = seed?.let { checkNotNull(it.accumulator).handOff(locksOf(it)) },
+            inheritedChanges = seed?.let { checkNotNull(it.accumulator).handOffToNextUnit(locksOf(it)) },
             attempt = attempt,
         )
         val unit = object : GuardedUnitOfWork<TestPrincipal, TestProof<*>, StepParams, Any>(
@@ -187,7 +187,7 @@ class ChainLocksSpec : FunSpec({
             fun later(): ChangesAccumulator {
                 val first = ChangesAccumulator().apply { updating(held) }
                 first.withResult(Unit, null, PersistOrder.Registration)
-                return ChangesAccumulator.seededFrom(first.handOff(mapOf(x.id() to held)), "Later")
+                return ChangesAccumulator.seededFrom(first.handOffToNextUnit(mapOf(x.id() to held)), "Later")
             }
             val refusal = refusedBy("Later", x)
             shouldThrow<ChainOverlapException> { later().updating(held.mutating { changeDepartment(other) }) }

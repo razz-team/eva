@@ -380,7 +380,8 @@ class UnitOfWorkExecutor(
                 val context = InstantiationContext.External(attempt, chain.principal, run)
                 // a later unit starts from the earlier units' changes, the guarded models they changed locked
                 val handOff = last?.let { before ->
-                    checkNotNull(before.changes.accumulator).handOff(locksOf(before.changes, before.uow.guarding()))
+                    checkNotNull(before.changes.accumulator)
+                        .handOffToNextUnit(locksOf(before.changes, before.uow.guarding()))
                 }
                 val executionContext = ExecutionContext(Clocks.fixedUTC(now), openTelemetry, handOff, context)
                 val prepared = unit.prepare(executionContext, context, earlier) { uow ->

@@ -80,19 +80,14 @@ internal class ChangesAccumulator private constructor(
     private var modelChanges: LinkedHashMap<ModelId<out Comparable<*>>, ModelChange>,
     private var entityChanges: ArrayList<EntityChange>,
     private val seed: HandOff?,
-    private var firstVersions: HashMap<ModelId<out Comparable<*>>, Version>,
-    private var conflicts: HashSet<ModelId<out Comparable<*>>>,
+    private var versions: UnitVersions,
     private val uowName: String,
 ) {
-    internal constructor() : this(LinkedHashMap(), ArrayList(), null, HashMap(), HashSet(), "")
+    internal constructor() : this(LinkedHashMap(), ArrayList(), null, UnitVersions(), "")
 
     // The guarded models an earlier unit of a chain changed, each as the instance it was locked as. This block, and
     // every block started from it, registers none of them.
     private val locks: Map<ModelId<out Comparable<*>>, Model<*, *>> = seed?.locks ?: mapOf()
-
-    // The version the earlier units of a chain decided each model on. This block's own registrations and those of the
-    // children it composes are one unit's, and are compared with these only, as a unit alone is compared with none.
-    private val earlier: Map<ModelId<out Comparable<*>>, Version> = seed?.earlier ?: mapOf()
 
     private var ownIds: HashSet<ModelId<out Comparable<*>>>? = if (seed == null) null else HashSet()
 
@@ -128,37 +123,14 @@ internal class ChangesAccumulator private constructor(
         if (isLocked(modelId)) throw ChainOverlapException(uowName, modelId)
     }
 
-    // The versions this unit saw, its owned models included, for an id its changes do not persist: see [decided].
-    private fun recordVersions(model: Model<*, *>) {
-        for (registered in modelsIn(model)) firstVersions.putIfAbsent(registered.id(), registered.version())
-    }
-
-    // An inherited change took [model] in and kept its own instance, so the versions [model] and the models it owns
-    // were read at are checked here: an earlier unit that decided on another version decided on another stored state.
-    private fun absorbing(model: Model<*, *>) {
-        val decidedOtherwise = modelsIn(model).any { seen ->
-            earlier[seen.id()].let { it != null && it != seen.version() }
-        }
-        if (decidedOtherwise) conflicts.add(model.id())
-    }
-
-    // What the next unit of a chain compares with: the earlier units' versions, then the version this unit writes
-    // or keeps each model at, then the one an aggregate here owned a model at that it does not write.
-    private fun decided(): Map<ModelId<out Comparable<*>>, Version> = HashMap(earlier).also { versions ->
-        for (change in modelChangesToPersist) versions.putIfAbsent(change.id, change.model.version())
-        for ((id, version) in firstVersions) versions.putIfAbsent(id, version)
-    }
-
     /** Checks [model], which this block read from a proof, against the version the earlier units decided it on. */
-    internal fun reading(model: Model<*, *>) = absorbing(model)
+    internal fun reading(model: Model<*, *>) = versions.tookIn(model)
 
     /**
      * The changes this block persists at another version than the one an earlier unit of its chain decided their
      * model on, and those whose change took in a model read at another version.
      */
-    internal fun changesAtAnotherVersion(): List<ModelChange> = modelChangesToPersist.filter { change ->
-        change.id in conflicts || earlier[change.id].let { first -> first != null && first != change.model.version() }
-    }
+    internal fun changesAtAnotherVersion(): List<ModelChange> = versions.conflicting(modelChangesToPersist)
 
     internal fun <E : CreatableEntity>
     addingEntity(entity: E) {
@@ -246,7 +218,7 @@ internal class ChangesAccumulator private constructor(
         }
         // more events than the held change, so at least one: the model is new or changed, never clean
         modelChanges[model.id()] = if (model.isNew()) AddModel(model) else UpdateModel(model)
-        recordVersions(model)
+        versions.saw(model)
         wrote()
     }
 
@@ -267,7 +239,7 @@ internal class ChangesAccumulator private constructor(
                     "registered does not carry: the write would be silently dropped. Register it with update, " +
                     "or call notChanged with the instance the parent registered"
             }
-            absorbing(model)
+            versions.tookIn(model)
             return
         }
         require(model.isPersisted()) {
@@ -299,7 +271,7 @@ internal class ChangesAccumulator private constructor(
         val registered = modelChanges[model.id()]
         val owned = ownedInstanceOf(model.id())
         when {
-            registered != null && model.isCoveredBy(registered.model) -> absorbing(model)
+            registered != null && model.isCoveredBy(registered.model) -> versions.tookIn(model)
             isInherited(model.id()) -> updating(model)
             model.isNew() && owned != null && model.isCoveredBy(owned) -> adding(model)
             model.isNew() -> error(
@@ -335,10 +307,10 @@ internal class ChangesAccumulator private constructor(
         when (held) {
             is NoopModel -> {
                 modelChanges[model.id()] = TouchModel(model)
-                recordVersions(model)
+                versions.saw(model)
                 wrote()
             }
-            is AddModel<*, *>, is UpdateModel<*, *>, is TouchModel<*, *> -> absorbing(model)
+            is AddModel<*, *>, is UpdateModel<*, *>, is TouchModel<*, *> -> versions.tookIn(model)
         }
     }
 
@@ -376,15 +348,18 @@ internal class ChangesAccumulator private constructor(
         return byId[model.id()]?.let { model.isCoveredBy(it.model) } ?: false
     }
 
-    /** What a composed child starts from: this block and its writes so far. It copies nothing. */
-    internal fun handOff(): HandOff = HandOff(this, writes, locks, earlier, nextUnit = false)
+    /**
+     * What a composed child starts from: this block and its writes so far. It copies nothing. The child shares this
+     * block's unit, so it starts from this block's versions.
+     */
+    internal fun handOff(): HandOff = HandOff(this, writes, locks) { versions.copy() }
 
     /**
      * What the next unit of a chain starts from: this block, which holds every earlier unit's changes, and [locks],
      * the guarded models those units changed, each as the instance the next block must leave as it is.
      */
-    internal fun handOff(locks: Map<ModelId<out Comparable<*>>, Model<*, *>>): HandOff =
-        HandOff(this, writes, locks, decided(), nextUnit = true)
+    internal fun handOffToNextUnit(locks: Map<ModelId<out Comparable<*>>, Model<*, *>>): HandOff =
+        HandOff(this, writes, locks) { versions.forNextUnit(modelChangesToPersist) }
 
     /**
      * Takes in a composed child's outcome. A child that registered nothing leaves this block as it is.
@@ -411,7 +386,7 @@ internal class ChangesAccumulator private constructor(
         if (child == null) {
             for (change in subChanges.modelChangesToPersist) {
                 modelChanges.putIfAbsent(change.id, change)
-                recordVersions(change.model)
+                versions.saw(change.model)
             }
             ownIds = HashSet()
             wrote()
@@ -422,8 +397,7 @@ internal class ChangesAccumulator private constructor(
         // the entity list is copied, since the child's changes hand it out as they were when its block ended
         modelChanges = child.modelChanges
         entityChanges = ArrayList(child.entityChanges)
-        firstVersions = HashMap(child.firstVersions)
-        conflicts = HashSet(child.conflicts)
+        versions = child.versions.copy()
         ownIds = HashSet()
         wrote()
     }
@@ -513,7 +487,7 @@ internal class ChangesAccumulator private constructor(
         }
         modelChanges[change.id] = change
         ownIds?.add(change.id)
-        recordVersions(change.model)
+        versions.saw(change.model)
         wrote()
     }
 
@@ -528,9 +502,7 @@ internal class ChangesAccumulator private constructor(
         private val parent: ChangesAccumulator,
         private val writes: Int,
         internal val locks: Map<ModelId<out Comparable<*>>, Model<*, *>>,
-        internal val earlier: Map<ModelId<out Comparable<*>>, Version>,
-        // a chain's next unit, which starts its own versions; a composed child shares its parent's unit
-        private val nextUnit: Boolean,
+        private val startVersions: () -> UnitVersions,
     ) {
         internal fun isFrom(accumulator: ChangesAccumulator) = parent === accumulator && writes == accumulator.writes
 
@@ -547,10 +519,56 @@ internal class ChangesAccumulator private constructor(
                 LinkedHashMap(parent.modelChanges),
                 ArrayList(parent.entityChanges),
                 this,
-                if (nextUnit) HashMap() else HashMap(parent.firstVersions),
-                HashSet(parent.conflicts),
+                startVersions(),
                 uowName,
             )
+        }
+    }
+
+    /**
+     * The versions one unit of a chain decided its models on. [earlier] holds the versions the earlier units decided
+     * on: the unit's own registrations, and those of the children it composes, are compared with these only, as a unit
+     * alone is compared with none. [unwritten] holds the version the unit first saw each model at, its owned models
+     * included; the next unit reads it only for an id the unit does not persist. [conflicts] holds the ids whose change
+     * took in a model read at another version than an earlier unit decided on.
+     */
+    internal class UnitVersions private constructor(
+        private val earlier: Map<ModelId<out Comparable<*>>, Version>,
+        private val unwritten: HashMap<ModelId<out Comparable<*>>, Version>,
+        private val conflicts: HashSet<ModelId<out Comparable<*>>>,
+    ) {
+        internal constructor() : this(mapOf(), HashMap(), HashSet())
+
+        fun saw(model: Model<*, *>) {
+            for (registered in modelsIn(model)) unwritten.putIfAbsent(registered.id(), registered.version())
+        }
+
+        // An inherited change took [model] in and kept its own instance, so the versions [model] and the models it
+        // owns were read at are checked here: an earlier unit that decided on another version decided on another
+        // stored state.
+        fun tookIn(model: Model<*, *>) {
+            val decidedOtherwise = modelsIn(model).any { seen ->
+                earlier[seen.id()].let { it != null && it != seen.version() }
+            }
+            if (decidedOtherwise) conflicts.add(model.id())
+        }
+
+        fun conflicting(persisted: List<ModelChange>): List<ModelChange> = persisted.filter { change ->
+            change.id in conflicts ||
+                earlier[change.id].let { first -> first != null && first != change.model.version() }
+        }
+
+        // A composed child's block starts from its unit's versions, and its parent takes them back in the merge.
+        fun copy(): UnitVersions = UnitVersions(earlier, HashMap(unwritten), HashSet(conflicts))
+
+        // What the next unit of a chain compares with: the earlier units' versions, then the version this unit writes
+        // or keeps each model at ([persisted]), then the one an aggregate here owned a model at that it does not
+        // write. The conflicts go on with it.
+        fun forNextUnit(persisted: List<ModelChange>): UnitVersions {
+            val decided = HashMap(earlier)
+            for (change in persisted) decided.putIfAbsent(change.id, change.model.version())
+            for ((id, version) in unwritten) decided.putIfAbsent(id, version)
+            return UnitVersions(decided, HashMap(), HashSet(conflicts))
         }
     }
 

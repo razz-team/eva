@@ -49,7 +49,9 @@ class ChainRowsSpec : FunSpec({
         val context = ExecutionContext(
             clock,
             OpenTelemetry.noop(),
-            inheritedChanges = earlier?.changes?.let { checkNotNull(it.accumulator).handOff(locksOf(it, guarding)) },
+            inheritedChanges = earlier?.changes?.let {
+                checkNotNull(it.accumulator).handOffToNextUnit(locksOf(it, guarding))
+            },
             attempt = InstantiationContext.External(0, TestPrincipal, run),
         )
         val uow = object : GuardedUnitOfWork<TestPrincipal, TestProof<*>, StepParams, Any>(
