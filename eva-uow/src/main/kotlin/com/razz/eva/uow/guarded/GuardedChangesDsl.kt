@@ -218,8 +218,8 @@ class GuardedChangesDsl<PF : Proof<*, *>> internal constructor(
             }
         }
 
-    // The block writes the model at the version it read, so the optimistic lock fails the write if the stored model
-    // changed after the proof allowed it.
+    // update and touch write the model at the version it read, so the optimistic lock fails the write if the stored
+    // model changed after the proof allowed it. notChanged writes nothing, so its stored version goes unchecked.
     private fun checkReadVersion(model: Model<*, *>): Boolean {
         val readModel = read[model.id()]?.readOrNull() ?: return false
         check(model.version() == readModel.version()) {

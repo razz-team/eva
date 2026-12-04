@@ -247,7 +247,7 @@ class GuardedUnitOfWorkSpec : FunSpec({
             .message shouldBe unwritten("MoveEmployeeUow", listOf(employee.id().stringValue()))
     }
 
-    test("notChanged on a proven model registers a version check and no write") {
+    test("notChanged on a proven model registers the read and no write") {
         val params = first.run { Params(moving(proof(employee)), "holds", holds = true) }
         uow().tryPerform(TestPrincipal, params).modelChangesToPersist.single() shouldBe NoopModel(employee)
     }
