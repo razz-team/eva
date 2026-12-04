@@ -63,7 +63,8 @@ class Composed<P : Principal<*>, R> internal constructor(
      * an attempt that takes no retry. A failure no unit owns is rethrown. A unit is found again by its name and
      * idempotency key, or by its place for a `then` step: a `thenEach` item without a key that owns a failure has no
      * such identity, so its failure is rethrown. Every keyed unit whose row is stored already costs one attempt, so a
-     * keyed `thenEach` over many items is a poor fit.
+     * keyed `thenEach` over many items is a poor fit. Every unit's block in one attempt reads one instant from its
+     * `clock`, so the units decide on one `now`; the next attempt reads a new one.
      */
     suspend fun execute(): R = executor.execute(this, failed = null)
 
