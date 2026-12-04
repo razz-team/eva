@@ -20,7 +20,10 @@ import com.razz.eva.events.EventPublisher
 import com.razz.eva.events.UowEvent
 import com.razz.eva.events.UowEvent.UowName
 import com.razz.eva.persistence.PersistenceException
+import com.razz.eva.persistence.PersistenceException.ModelRecordConstraintViolationException
 import com.razz.eva.persistence.PersistenceException.StaleRecordException
+import com.razz.eva.persistence.PersistenceException.UniqueModelRecordViolationException
+import com.razz.eva.persistence.PersistenceException.UniqueUowEventRecordViolationException
 import com.razz.eva.persistence.PrimaryConnectionRequiredFlag
 import com.razz.eva.persistence.WithCtxConnectionTransactionManager
 import com.razz.eva.repository.EntityRepos
@@ -38,6 +41,7 @@ import com.razz.eva.uow.OtelAttributes
 import com.razz.eva.uow.PersistOrder
 import com.razz.eva.uow.Persisting
 import com.razz.eva.uow.Retry.StaleRecordFixedRetry
+import com.razz.eva.uow.Retry.UniqueViolationFixedRetry
 import com.razz.eva.uow.TestPrincipal
 import com.razz.eva.uow.UnitOfWorkExecutor
 import com.razz.eva.uow.UowParams
@@ -75,6 +79,7 @@ class ComposedExecutorSpec : FunSpec({
     val pending = mutableListOf<UowEvent>()
     val published = mutableListOf<UowEvent>()
     var publishing: (UowEvent) -> Unit = {}
+    var refusing: (UowEvent) -> Unit = {}
     var transactions = 0
     val serializer = KotlinxParamsSerializer()
     val metricReader = InMemoryMetricReader.create()
@@ -99,6 +104,7 @@ class ComposedExecutorSpec : FunSpec({
             entityRepos = EntityRepos(),
             eventRepository = object : EventRepository {
                 override suspend fun add(uowEvent: UowEvent) {
+                    refusing(uowEvent)
                     pending += uowEvent
                 }
             },
@@ -122,11 +128,15 @@ class ComposedExecutorSpec : FunSpec({
         coEvery { employees.update(any(), any<List<Employee>>()) } answers { secondArg() }
         coEvery { employees.touch(any(), any<Employee>()) } answers { secondArg() }
         coEvery { departments.update(any(), any<Department<*>>()) } answers { secondArg() }
+        coEvery { departments.update(any(), any<List<Department<*>>>()) } answers { secondArg() }
+        coEvery { departments.add(any(), any<Department<*>>()) } answers { secondArg() }
+        coEvery { departments.add(any(), any<List<Department<*>>>()) } answers { secondArg() }
         coEvery { departments.touch(any(), any<Department<*>>()) } answers { secondArg() }
         coEvery { aggregates.update(any(), any<DeptAggregate<*>>()) } answers { secondArg() }
         events.clear()
         published.clear()
         publishing = {}
+        refusing = {}
         transactions = 0
     }
 
@@ -346,13 +356,13 @@ class ComposedExecutorSpec : FunSpec({
             proof.checkedAgain shouldBe listOf(reloaded)
         }
 
-        test("when the retries run out the chain rethrows, and no unit's onFailure runs") {
+        test("when the retries run out, a one-unit chain answers from its unit's onFailure, as execute does") {
             val x = employee(department = home.id())
             coEvery { employees.update(any(), any<Employee>()) } throws stale(x)
-            shouldThrow<StaleRecordException> {
-                uowx.compose(TestPrincipal, retrying).then(moves("First")) { proving(x) }.execute()
-            }
+            uowx.compose(TestPrincipal, retrying).then(moves("First")) { proving(x) }.execute() shouldBe
+                "answered by First"
             coVerify(exactly = 2) { employees.update(any(), any<Employee>()) }
+            events shouldBe listOf()
         }
     }
 
@@ -393,6 +403,336 @@ class ComposedExecutorSpec : FunSpec({
             (seen as Employee).id() shouldBe x.id()
             (seen as Employee).departmentId shouldBe away.id()
             (seen === written) shouldBe false
+        }
+    }
+
+    context("a failed write: the unit that owns it answers") {
+        val rowTaken = { row: UowEvent ->
+            UniqueUowEventRecordViolationException(
+                row.id.uuidValue(), row.uowName.toString(), row.idempotencyKey, "idx",
+            )
+        }
+        val modelTaken = { model: Model<*, *> -> UniqueModelRecordViolationException(model.id(), "departments", "u") }
+        fun refuseKeys(vararg keys: String) {
+            refusing = { row -> if (row.idempotencyKey in keys.map { idempotencyKey(it) }) throw rowTaken(row) }
+        }
+        fun keyedMoves(name: String) =
+            keyed(name) { p -> update(checkNotNull(p.employee).model()) { changeDepartment(away) } }
+        fun exceptionsCounted(uowName: String, willRetry: Boolean): Long = metricReader.collectAllMetrics()
+            .filter { it.name == "uow.persistence_exception" }
+            .flatMap { it.longSumData.points }
+            .filter { it.attributes.get(AttributeKey.stringKey("uow.name")) == uowName }
+            .filter { it.attributes.get(AttributeKey.booleanKey("will_retry")) == willRetry }
+            .sumOf { it.value }
+
+        test("a row stored already drops its unit, whose onFailure answers, and the others write in a fresh attempt") {
+            val x = employee(department = home.id())
+            val y = employee(department = home.id())
+            val z = employee(department = home.id())
+            val proofOfX = proof(x)
+            var updates = 0
+            coEvery { employees.update(any(), any<Employee>()) } answers {
+                updates += 1
+                if (updates == 4) throw stale(x)
+                secondArg()
+            }
+            refuseKeys("b")
+            val (ab, c) = uowx.compose(TestPrincipal, retrying)
+                .then(keyedMoves("A")) { KeyedStepParams(proven(proofOfX) { x }, idempotencyKey("a")) }
+                .then(keyedMoves("B")) { provingKeyed(y, "b") }
+                .then(keyedMoves("C")) { provingKeyed(z, "c") }
+                .execute()
+            (ab.first as Employee).id() shouldBe x.id()
+            ab.second shouldBe "answered by B"
+            (c as Employee).id() shouldBe z.id()
+            updates shouldBe 6
+            proofOfX.checkedAgain.size shouldBe 2
+            events.map { it.uowName.toString() } shouldBe listOf("A", "C")
+            published shouldBe events
+            exceptionsCounted("B", false) shouldBe 1
+            exceptionsCounted("A", true) shouldBe 1
+        }
+
+        test("a row is told from a row of the same unit name by its id") {
+            val x = employee(department = home.id())
+            val y = employee(department = home.id())
+            refuseKeys("y")
+            var listings = 0
+            val (_, each) = uowx.compose(TestPrincipal, null)
+                .then(moves("First")) { proving(employee(department = home.id())) }
+                .thenEach({ listings += 1; listOf(x, y) }, keyedMoves("Each")) { e ->
+                    provingKeyed(e, if (e === x) "x" else "y")
+                }
+                .execute()
+            listings shouldBe 2
+            (each[0] as Employee).id() shouldBe x.id()
+            each[1] shouldBe "answered by Each"
+            events.map { it.uowName.toString() to it.idempotencyKey } shouldBe listOf(
+                "First" to null, "Each" to idempotencyKey("x"),
+            )
+        }
+
+        test("a keyed unit whose model the write found taken answers, and is not run again") {
+            val x = employee(department = home.id())
+            val y = employee(department = home.id())
+            val taken = Department.newDepartment("Taken", randomEmployeeId(), 1, BUBALEH)
+            coEvery { departments.add(any(), any<Department<*>>()) } throws modelTaken(taken)
+            var blocks = 0
+            val (firstAndAdds, _) = uowx.compose(TestPrincipal, null)
+                .then(moves("First")) { proving(x) }
+                .then(keyed("Adds") { add(taken).also { blocks += 1 } }) {
+                    KeyedStepParams(null, idempotencyKey("adds"))
+                }
+                .then(moves("Last")) { proving(y) }
+                .execute()
+            firstAndAdds.second shouldBe "answered by Adds"
+            blocks shouldBe 1
+            events.map { it.uowName.toString() } shouldBe listOf("First", "Last")
+        }
+
+        test("an unkeyed then step that owns the failure is dropped by its place, and not even built again") {
+            val x = employee(department = home.id())
+            val y = employee(department = home.id())
+            val taken = Department.newDepartment("Taken", randomEmployeeId(), 1, BUBALEH)
+            coEvery { departments.add(any(), any<Department<*>>()) } throws modelTaken(taken)
+            var built = 0
+            var lambdas = 0
+            val adds = unit("Adds") { add(taken) }
+            val (firstAndAdds, _) = uowx.compose(TestPrincipal, null)
+                .then(moves("First")) { proving(x) }
+                .then({ ctx: ExecutionContext -> built += 1; adds(ctx) }) { lambdas += 1; StepParams(null) }
+                .then(moves("Last")) { proving(y) }
+                .execute()
+            firstAndAdds.second shouldBe "answered by Adds"
+            built shouldBe 1
+            lambdas shouldBe 1
+            events.map { it.uowName.toString() } shouldBe listOf("First", "Last")
+        }
+
+        // A unit whose onFailure records that it was asked, and answers with its name.
+        fun asked(
+            name: String,
+            log: MutableList<String>,
+            body: suspend GuardedChangesDsl<TestProof<*>>.(StepParams) -> Any,
+        ) = unitOf(name, Configuration.default(), EmployeesGuarded, unguardedTypes, { _, _ -> log += name; name }, body)
+
+        test("a model one unit kept or touched and a later unit changed belongs to the later unit") {
+            val dept: Department<*> = department("Shared")
+            val x = employee(department = home.id())
+            val firsts = listOf<suspend GuardedChangesDsl<TestProof<*>>.(StepParams) -> Any>(
+                { notChanged(dept) },
+                { touch(dept) },
+            )
+            for (first in firsts) {
+                val asked = mutableListOf<String>()
+                coEvery { departments.update(any(), any<Department<*>>()) } throws modelTaken(dept)
+                val (kept, renamed) = uowx.compose(TestPrincipal, null)
+                    .then(asked("Keeps", asked, first)) { StepParams(null) }
+                    .then(asked("Renames", asked) { update(dept) { rename("Taken") } }) { StepParams(null) }
+                    .execute()
+                asked shouldBe listOf("Renames")
+                kept shouldBeSameInstanceAs dept
+                renamed shouldBe "Renames"
+            }
+            val asked = mutableListOf<String>()
+            coEvery { employees.update(any(), any<Employee>()) } throws modelTaken(x)
+            uowx.compose(TestPrincipal, null)
+                .then(asked("KeepsProven", asked) { p -> notChanged(checkNotNull(p.employee).model()) }) { proving(x) }
+                .then(asked("MovesProven", asked) { p ->
+                    update(checkNotNull(p.employee).model()) { changeDepartment(away) }
+                }) { proving(x) }
+                .execute()
+            asked shouldBe listOf("MovesProven")
+        }
+
+        test("a model two units changed belongs to neither: the failure is rethrown, and no onFailure runs") {
+            val dept: Department<*> = department("Shared")
+            val asked = mutableListOf<String>()
+            coEvery { departments.update(any(), any<Department<*>>()) } throws modelTaken(dept)
+            shouldThrow<UniqueModelRecordViolationException> {
+                uowx.compose(TestPrincipal, null)
+                    .then(asked("RenamesFirst", asked) { update(dept) { rename("First") } }) { StepParams(null) }
+                    .then(asked("RenamesAgain", asked) { p ->
+                        val held = roundtrip { lookup -> lookup(dept) }
+                        update(held) { rename("Taken") }
+                    }) { StepParams(null) }
+                    .execute()
+            }
+            asked shouldBe listOf()
+        }
+
+        test("a thenEach item that owns the failure has no place to be found again: rethrown, no onFailure runs") {
+            val x = employee(department = home.id())
+            val taken = Department.newDepartment("Taken", randomEmployeeId(), 1, BUBALEH)
+            val asked = mutableListOf<String>()
+            coEvery { departments.add(any(), any<Department<*>>()) } throws modelTaken(taken)
+            shouldThrow<UniqueModelRecordViolationException> {
+                uowx.compose(TestPrincipal, null)
+                    .then(moves("First")) { proving(x) }
+                    .thenEach({ listOf(taken) }, asked("AddsEach", asked) { add(taken) }) { StepParams(null) }
+                    .execute()
+            }
+            asked shouldBe listOf()
+        }
+
+        test("under Unspecified, a batch of one class and kind belongs to the one unit that writes into it") {
+            val unspecified = Configuration(persistOrder = PersistOrder.Unspecified)
+            val first = Department.newDepartment("First", randomEmployeeId(), 1, BUBALEH)
+            val second = Department.newDepartment("Second", randomEmployeeId(), 1, BUBALEH)
+            val renamed: Department<*> = department("Renamed")
+            val adds = { name: String, dept: Department<*>, asked: MutableList<String> ->
+                unitOf<StepParams>(
+                    name, unspecified, EmployeesGuarded, unguardedTypes, { _, _ -> asked += name; name },
+                ) { add(dept) }
+            }
+            // the repository names the batch's first model, though the second broke the index
+            coEvery { departments.add(any(), any<List<Department<*>>>()) } throws modelTaken(first)
+            val bothAdd = mutableListOf<String>()
+            shouldThrow<UniqueModelRecordViolationException> {
+                uowx.compose(TestPrincipal, null)
+                    .then(adds("AddsFirst", first, bothAdd)) { StepParams(null) }
+                    .then(adds("AddsSecond", second, bothAdd)) { StepParams(null) }
+                    .execute()
+            }
+            bothAdd shouldBe listOf()
+            coEvery { departments.add(any(), any<List<Department<*>>>()) } throws modelTaken(second)
+            val oneAdds = mutableListOf<String>()
+            val (_, answer) = uowx.compose(TestPrincipal, null)
+                .then(unitOf<StepParams>("Renames", unspecified, EmployeesGuarded, unguardedTypes, { _, _ ->
+                    oneAdds += "Renames"
+                    "Renames"
+                }) { update(renamed) { rename("Again") } }) { StepParams(null) }
+                .then(adds("AddsSecond", second, oneAdds)) { StepParams(null) }
+                .execute()
+            oneAdds shouldBe listOf("AddsSecond")
+            answer shouldBe "AddsSecond"
+            events.map { it.uowName.toString() } shouldBe listOf("Renames")
+        }
+
+        test("a failure no unit owns is rethrown, and no onFailure runs") {
+            val x = employee(department = home.id())
+            val y = employee(department = home.id())
+            val failures = listOf<PersistenceException>(
+                stale(x),
+                ModelRecordConstraintViolationException(x.id(), "employees", "check"),
+            )
+            for (failure in failures) {
+                val asked = mutableListOf<String>()
+                coEvery { employees.update(any(), any<Employee>()) } throws failure
+                shouldThrow<PersistenceException> {
+                    uowx.compose(TestPrincipal, retrying)
+                        .then(asked("MovesX", asked) { p ->
+                            update(checkNotNull(p.employee).model()) { changeDepartment(away) }
+                        }) { proving(x) }
+                        .then(asked("MovesY", asked) { p ->
+                            update(checkNotNull(p.employee).model()) { changeDepartment(away) }
+                        }) { proving(y) }
+                        .execute()
+                } shouldBeSameInstanceAs failure
+                asked shouldBe listOf()
+                shouldThrow<PersistenceException> {
+                    uowx.compose(TestPrincipal, null)
+                        .then(asked("MovesX", asked) { p ->
+                            update(checkNotNull(p.employee).model()) { changeDepartment(away) }
+                        }) { proving(x) }
+                        .thenEach({ listOf<Employee>() }, moves("None")) { e -> proving(e) }
+                        .execute()
+                } shouldBeSameInstanceAs failure
+                asked shouldBe listOf()
+            }
+            exceptionsCounted("MovesX", false) shouldBe 4
+        }
+
+        test("the chain's retry comes first; the owner answers once it has none left") {
+            val taken = Department.newDepartment("Taken", randomEmployeeId(), 1, BUBALEH)
+            val x = employee(department = home.id())
+            coEvery { departments.add(any(), any<Department<*>>()) } throws modelTaken(taken)
+            var blocks = 0
+            val asked = mutableListOf<String>()
+            val (_, answer) = uowx.compose(TestPrincipal, UniqueViolationFixedRetry(1, ofMillis(0)))
+                .then(moves("First")) { proving(x) }
+                .then(asked("Adds", asked) { blocks += 1; add(taken) }) { StepParams(null) }
+                .execute()
+            blocks shouldBe 2
+            asked shouldBe listOf("Adds")
+            answer shouldBe "Adds"
+        }
+
+        test("an owner whose onFailure throws ends the chain with that exception") {
+            val x = employee(department = home.id())
+            refuseKeys("b")
+            var lambdas = 0
+            shouldThrow<IllegalStateException> {
+                uowx.compose(TestPrincipal, null)
+                    .then(moves("First")) { lambdas += 1; proving(x) }
+                    .then(keyed("B", { _, _ -> error("no answer") }) { notChanged(home) }) {
+                        KeyedStepParams(null, idempotencyKey("b"))
+                    }
+                    .execute()
+            }.message shouldBe "no answer"
+            lambdas shouldBe 1
+            events shouldBe listOf()
+        }
+
+        test("the owner's onFailure reads from the primary") {
+            val x = employee(department = home.id())
+            refuseKeys("b")
+            var flagged: Boolean? = null
+            uowx.compose(TestPrincipal, null)
+                .then(moves("First")) { proving(x) }
+                .then(keyed("B", { _, _ ->
+                    flagged = currentCoroutineContext()[PrimaryConnectionRequiredFlag] != null
+                    "answered"
+                }) { notChanged(home) }) { KeyedStepParams(null, idempotencyKey("b")) }
+                .execute()
+            flagged shouldBe true
+        }
+
+        test("a keyed head another run stored: its answer lists the items, and an item stored already answers too") {
+            val i1 = employee(department = home.id())
+            val i2 = employee(department = home.id())
+            refuseKeys("a", "i1")
+            val head = keyed("Head", { _, _ -> "winner" }) { notChanged(home); "fresh" }
+            val (answer, each) = uowx.compose(TestPrincipal, null)
+                .then(head) { KeyedStepParams(null, idempotencyKey("a")) }
+                .thenEach({ earlier -> if (earlier == "winner") listOf(i1, i2) else listOf() }, keyedMoves("Item")) {
+                    provingKeyed(it, if (it === i1) "i1" else "i2")
+                }
+                .execute()
+            answer shouldBe "winner"
+            each[0] shouldBe "answered by Item"
+            (each[1] as Employee).id() shouldBe i2.id()
+            events.map { it.idempotencyKey } shouldBe listOf(idempotencyKey("i2"))
+        }
+
+        test("a unit dropped as many times as the attempt listed units: the next duplicate is rethrown unanswered") {
+            val x = employee(department = home.id())
+            var attempts = 0
+            val asked = mutableListOf<String>()
+            refusing = { row -> if (row.uowName == UowName("A")) throw rowTaken(row) }
+            shouldThrow<UniqueUowEventRecordViolationException> {
+                uowx.compose(TestPrincipal, null)
+                    .then(keyed("A", { _, _ -> asked += "A"; "A" }) { notChanged(home) }) {
+                        attempts += 1
+                        KeyedStepParams(null, idempotencyKey("a$attempts"))
+                    }
+                    .then(moves("B")) { proving(x) }
+                    .execute()
+            }
+            asked shouldBe listOf("A", "A")
+            attempts shouldBe 3
+        }
+
+        test("when every unit was dropped, nothing is written and the chain returns their answers") {
+            refuseKeys("a", "b")
+            val (a, b) = uowx.compose(TestPrincipal, null)
+                .then(keyed("A") { notChanged(home) }) { KeyedStepParams(null, idempotencyKey("a")) }
+                .then(keyed("B") { notChanged(away) }) { KeyedStepParams(null, idempotencyKey("b")) }
+                .execute()
+            a shouldBe "answered by A"
+            b shouldBe "answered by B"
+            transactions shouldBe 2
+            events shouldBe listOf()
         }
     }
 

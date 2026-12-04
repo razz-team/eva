@@ -57,7 +57,13 @@ class Composed<P : Principal<*>, R> internal constructor(
 
     /**
      * Runs the chain and returns the steps' results, roundtripped over the written models. A retry runs every step
-     * again: every unit is built again, and every lambda runs again. When no retry is left, the chain rethrows.
+     * again: every unit is built again, and every lambda runs again. When no retry is left, a failure that one unit
+     * owns goes to that unit's `onFailure`: a unique violation of its row, or of a model only its row holds events for,
+     * and any failure of a chain of one `then`. Its answer becomes its result, and the chain runs again without it, in
+     * an attempt that takes no retry. A failure no unit owns is rethrown. A unit is found again by its name and
+     * idempotency key, or by its place for a `then` step: a `thenEach` item without a key that owns a failure has no
+     * such identity, so its failure is rethrown. Every keyed unit whose row is stored already costs one attempt, so a
+     * keyed `thenEach` over many items is a poor fit.
      */
     suspend fun execute(): R = executor.execute(this)
 

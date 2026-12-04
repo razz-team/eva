@@ -61,9 +61,10 @@ class ChainRowsSpec : FunSpec({
             uow = uow,
             idempotencyKey = null,
             perform = { uow.tryPerform(it, StepParams(null)) },
+            failed = { throw it },
             row = { id, events -> PersistedRow(id, "unit", StepParams(null), events) },
         )
-        return Ran(prepared, UowEvent.Id.random(), prepared.perform(TestPrincipal))
+        return Ran(prepared, UowEvent.Id.random(), prepared.perform(TestPrincipal), identity = null)
     }
     fun child(body: suspend ChangesDsl.() -> Any) = { ctx: ExecutionContext ->
         object : UnitOfWork<TestPrincipal, ChildParams, Any>(ctx) {

@@ -5,6 +5,7 @@ import com.razz.eva.domain.ModelEvent
 import com.razz.eva.domain.ModelId
 import com.razz.eva.domain.Principal
 import com.razz.eva.events.UowEvent
+import com.razz.eva.persistence.PersistenceException
 import com.razz.eva.persistence.PrimaryConnectionRequiredFlag
 import com.razz.eva.uow.Changes
 import com.razz.eva.uow.ExecutionContext
@@ -67,29 +68,47 @@ internal class ChainUnit<P, PARAMS, RESULT, UOW>(
             uow = uow,
             idempotencyKey = built.idempotencyKey,
             perform = { principal -> uow.tryPerform(principal, built) },
+            failed = { ex -> uow.onFailure(built, ex) },
             row = { id, events -> PersistedRow(id, uow.name(), built, events) },
         )
     }
 }
 
-/** A unit built for an attempt, with its params: what runs its block, and what writes its row. */
+/** A unit built for an attempt, with its params: what runs its block, answers its failure, and writes its row. */
 internal class Prepared<P : Principal<*>>(
     val uow: GuardedUnitOfWork<P, *, *, *>,
     val idempotencyKey: IdempotencyKey?,
     private val perform: suspend (P) -> Changes<*>,
+    private val failed: suspend (PersistenceException) -> Any,
     private val row: (UowEvent.Id, List<ModelEvent<out ModelId<out Comparable<*>>>>) -> PersistedRow<*>,
 ) {
     suspend fun perform(principal: P): Changes<*> = perform.invoke(principal)
+
+    /** The unit's own `onFailure`, with the params and the reads of the attempt that built it. */
+    suspend fun failed(ex: PersistenceException): Any = failed.invoke(ex)
 
     fun row(id: UowEvent.Id, events: List<ModelEvent<out ModelId<out Comparable<*>>>>): PersistedRow<*> =
         row.invoke(id, events)
 }
 
-/** A unit an attempt ran: the unit and its params, the id of its row, and the changes its block returned. */
+/** What a unit of an attempt left for the chain's result: the unit as it ran, or the result kept for a dropped one. */
+internal sealed interface ChainSlot {
+    val result: Any?
+}
+
+/**
+ * A unit an attempt ran: the unit and its params, the id of its row, the changes its block returned, and how a later
+ * attempt finds it again if it is dropped ([identity], null for a unit no later attempt can tell apart).
+ */
 internal class Ran<P : Principal<*>>(
     val prepared: Prepared<P>,
     val rowId: UowEvent.Id,
     val changes: Changes<*>,
-) {
+    val identity: SkipIdentity?,
+) : ChainSlot {
     val uow: GuardedUnitOfWork<P, *, *, *> = prepared.uow
+    override val result: Any? = changes.result
 }
+
+/** A unit an earlier attempt dropped, and the result its `onFailure` returned. */
+internal class Kept(override val result: Any) : ChainSlot

@@ -3,8 +3,13 @@ package com.razz.eva.uow.guarded
 import com.razz.eva.IdempotencyKey
 import com.razz.eva.domain.ModelEvent
 import com.razz.eva.domain.ModelId
+import com.razz.eva.domain.Principal
+import com.razz.eva.persistence.PersistenceException
+import com.razz.eva.persistence.PersistenceException.UniqueModelRecordViolationException
+import com.razz.eva.persistence.PersistenceException.UniqueUowEventRecordViolationException
 import com.razz.eva.uow.Changes
 import com.razz.eva.uow.ModelChange
+import com.razz.eva.uow.PersistOrder
 import com.razz.eva.uow.PersistedRow
 import java.util.Collections
 import java.util.IdentityHashMap
@@ -40,5 +45,67 @@ internal class ChainKeys {
                 "the same name carries it too. A chain writes one row per unit, deduped on name and key: give each " +
                 "unit its own key"
         }
+    }
+}
+
+/**
+ * How a fresh attempt finds a unit an earlier attempt dropped, before its block runs: a keyed unit by its name and key,
+ * which is what its row dedupes on, and an unkeyed `then` step by its place in the chain. A `thenEach` item has no
+ * such identity: its place moves when the items are listed again, and its item is read anew in each attempt.
+ */
+internal sealed interface SkipIdentity {
+    data class Keyed(val uowName: String, val key: IdempotencyKey) : SkipIdentity
+    data class Step(val index: Int) : SkipIdentity
+}
+
+/** The units a run dropped, each with the result its `onFailure` returned. */
+internal class Dropped {
+    private val results = LinkedHashMap<SkipIdentity, Any>()
+
+    fun count(): Int = results.size
+
+    operator fun contains(identity: SkipIdentity): Boolean = identity in results
+
+    fun resultOf(identity: SkipIdentity): Any = results.getValue(identity)
+
+    fun drop(identity: SkipIdentity, result: Any) {
+        results[identity] = result
+    }
+}
+
+/**
+ * The unit a failed write belongs to, whose `onFailure` answers it, or null when no single unit owns it. A one-unit
+ * chain owns every failure, as `execute` does. A row's unique violation belongs to the unit the row was written for. A
+ * model's unique violation belongs to the one unit whose row holds events for that model; under
+ * [PersistOrder.Unspecified] the repositories write a batch per exact class and kind of change and name the batch's
+ * first model, so it belongs to the one unit whose row holds events for any model of that batch.
+ */
+internal fun <P : Principal<*>> ownerOf(
+    ex: PersistenceException,
+    ran: List<Ran<P>>,
+    rows: List<PersistedRow<*>>,
+    final: Changes<*>,
+    order: PersistOrder,
+    oneUnit: Boolean,
+): Ran<P>? = when {
+    oneUnit -> ran.single()
+    ex is UniqueUowEventRecordViolationException -> ran.singleOrNull { it.rowId.uuidValue() == ex.uowId }
+    ex is UniqueModelRecordViolationException -> {
+        val batch = batchOf(ex.modelId, final, order)
+        ran.indices
+            .filter { unit -> rows[unit].modelEvents.any { it.modelId in batch } }
+            .singleOrNull()
+            ?.let { ran[it] }
+    }
+    else -> null
+}
+
+private fun batchOf(modelId: ModelId<*>, final: Changes<*>, order: PersistOrder): Set<ModelId<*>> {
+    val named = final.modelChangesToPersist.firstOrNull { it.id == modelId } ?: return setOf()
+    return when (order) {
+        PersistOrder.Unspecified -> final.modelChangesToPersist
+            .filter { it::class == named::class && it.model::class == named.model::class }
+            .mapTo(mutableSetOf()) { it.id }
+        PersistOrder.Registration, is PersistOrder.Custom -> setOf(modelId)
     }
 }

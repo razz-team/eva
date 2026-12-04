@@ -60,7 +60,8 @@ abstract class GuardedUnitOfWork<P, PF, PARAMS, RESULT>(
         onFailure(FailedAttempt(label()), params, ex)
 
     /**
-     * Called as [BaseUnitOfWork.onFailure] is, when the write failed and no retry is left. `attempt[params.x]`
+     * Called as [BaseUnitOfWork.onFailure] is, when the write failed and no retry is left. In a chain it is called only
+     * when this unit owns the failure ([Composed.execute]), and under the primary connection flag. `attempt[params.x]`
      * returns the model the failed attempt read from that field. The default rethrows [ex].
      */
     open suspend fun onFailure(attempt: FailedAttempt, params: PARAMS, ex: PersistenceException): RESULT = throw ex
