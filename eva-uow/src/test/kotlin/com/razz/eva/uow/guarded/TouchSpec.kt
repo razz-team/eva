@@ -348,6 +348,16 @@ class TouchSpec : FunSpec({
             val later = ChangesAccumulator.seededFrom(unit.handOffToNextUnit(mapOf()), "Later")
             later.changesAtAnotherVersion() shouldBe listOf()
         }
+        test("a later unit that sees a model at another version, and writes no change for it, keeps the earlier") {
+            val x = employee()
+            val second = nextUnit { claimingUnchanged(owning(x)) }
+            second.claimingUnchanged(owning(at(2, x)))
+            second.changesAtAnotherVersion() shouldBe listOf()
+            second.withResult(Unit, null, PersistOrder.Registration)
+            val third = ChangesAccumulator.seededFrom(second.handOffToNextUnit(mapOf()), "Third")
+            third.updating(at(2, x).mutating { changeDepartment(away) })
+            third.changesAtAnotherVersion().single().id shouldBe x.id()
+        }
         test("a block no chain started records no versions: the unit after it is compared with none") {
             val x = employee()
             val y = employee()
