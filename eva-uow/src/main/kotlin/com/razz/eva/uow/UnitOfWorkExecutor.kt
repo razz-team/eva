@@ -194,11 +194,11 @@ class UnitOfWorkExecutor(
      * retries are not used. The chain's span and timers are named after its first unit.
      */
     fun <P : Principal<*>> compose(principal: P, retry: Retry?): Composing<P> =
-        Composing(this, principal, retry, name = null)
+        Composing(this, principal, retry, name = null, allOrNothing = false)
 
     /** As [compose], with the name the chain's span and timers carry. Each unit's row keeps its own unit's name. */
     fun <P : Principal<*>> compose(principal: P, retry: Retry?, name: String): Composing<P> =
-        Composing(this, principal, retry, name)
+        Composing(this, principal, retry, name, allOrNothing = false)
 
     // Runs the chain's attempts: performs every step, checks every result and version, persists once with a row per
     // unit, and publishes the rows.
@@ -346,10 +346,14 @@ class UnitOfWorkExecutor(
             logger.warn(ex) { "Retrying chain: $name. Attempt: ${currentAttempt + 1}" }
             return ChainFailure.Again(retried = true)
         }
-        // a one-unit chain's unit answers every failure, as execute's does
-        val asked = if (chain.isOneUnit) write.ran.single() else ownerOf(ex, write)?.takeIf { owner ->
-            // each unit is dropped once, and a run drops no more units than the failed attempt listed
-            owner.identity.let { it != null && it !in dropped && dropped.size < attempt.listed }
+        val asked = when {
+            chain.allOrNothing -> null
+            // a one-unit chain's unit answers every failure, as execute's does
+            chain.isOneUnit -> write.ran.single()
+            else -> ownerOf(ex, write)?.takeIf { owner ->
+                // each unit is dropped once, and a run drops no more units than the failed attempt listed
+                owner.identity.let { it != null && it !in dropped && dropped.size < attempt.listed }
+            }
         }
         // a duplicate counts under its unit only when that unit's onFailure answers it
         val duplicate = ex is UniqueUowEventRecordViolationException || ex is UniqueModelRecordViolationException

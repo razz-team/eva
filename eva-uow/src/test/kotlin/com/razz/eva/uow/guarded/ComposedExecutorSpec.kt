@@ -885,6 +885,47 @@ class ComposedExecutorSpec : FunSpec({
             told shouldBe listOf(listOf("A"), listOf("A"), listOf("A", "Throws"), listOf())
             noWrites()
         }
+        test("all or nothing: an owned failure is rethrown, nothing written, no onFailure asked; the default answers") {
+            val x = employee(department = home.id())
+            refuseKeys("b")
+            val asked = mutableListOf<String>()
+            fun chain(composing: Composing<TestPrincipal>) = composing
+                .then(moves("A")) { proving(x) }
+                .then(keyed("B", { _, _ -> asked += "B"; "answered by B" }) { notChanged(home) }) {
+                    KeyedStepParams(null, idempotencyKey("b"))
+                }
+            val told = mutableListOf<Pair<List<String>, Exception>>()
+            val thrown = shouldThrow<UniqueUowEventRecordViolationException> {
+                chain(uowx.compose(TestPrincipal, null).allOrNothing())
+                    .execute { units, ex -> told += units.map { it.name } to ex }
+            }
+            asked shouldBe listOf()
+            events shouldBe listOf()
+            told.single().first shouldBe listOf("A", "B")
+            told.single().second shouldBeSameInstanceAs thrown
+            val (_, b) = chain(uowx.compose(TestPrincipal, null)).execute()
+            b shouldBe "answered by B"
+            asked shouldBe listOf("B")
+            events.map { it.uowName.toString() } shouldBe listOf("A")
+        }
+
+        test("all or nothing: a one-unit chain's failure is rethrown after the retry, and its onFailure is not asked") {
+            val x = employee(department = home.id())
+            val failure = stale(x)
+            coEvery { employees.update(any(), any<Employee>()) } throws failure
+            val asked = mutableListOf<String>()
+            var blocks = 0
+            shouldThrow<StaleRecordException> {
+                uowx.compose(TestPrincipal, retrying).allOrNothing()
+                    .then(asked("Moves", asked) { p ->
+                        blocks += 1
+                        update(checkNotNull(p.employee).model()) { changeDepartment(away) }
+                    }) { proving(x) }
+                    .execute()
+            } shouldBeSameInstanceAs failure
+            blocks shouldBe 2
+            asked shouldBe listOf()
+        }
     }
 
     context("proofs") {

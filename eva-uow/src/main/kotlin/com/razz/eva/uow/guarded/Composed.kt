@@ -19,6 +19,8 @@ class Composed<P : Principal<*>, R> internal constructor(
     internal val principal: P,
     internal val retry: Retry?,
     internal val name: String?,
+    // no unit's onFailure answers a failure: see Composing.allOrNothing
+    internal val allOrNothing: Boolean,
     internal val steps: List<ChainStep<P>>,
 ) {
 
@@ -37,7 +39,10 @@ class Composed<P : Principal<*>, R> internal constructor(
         params: suspend InstantiationContext.(R) -> PARAMS,
     ): Composed<P, Pair<R, RESULT>>
         where PARAMS : UowParams<PARAMS>, RESULT : Any, UOW : GuardedUnitOfWork<P, *, PARAMS, RESULT> =
-        Composed(executor, principal, retry, name, steps + ChainStep.One(ChainUnit(uowFactory) { params(it as R) }))
+        Composed(
+            executor, principal, retry, name, allOrNothing,
+            steps + ChainStep.One(ChainUnit(uowFactory) { params(it as R) }),
+        )
 
     /**
      * Adds one step that runs the unit [uowFactory] builds once for each item [items] lists. [items] gets the results
@@ -53,18 +58,22 @@ class Composed<P : Principal<*>, R> internal constructor(
         params: suspend InstantiationContext.(ITEM) -> PARAMS,
     ): Composed<P, Pair<R, List<RESULT>>>
         where PARAMS : UowParams<PARAMS>, RESULT : Any, UOW : GuardedUnitOfWork<P, *, PARAMS, RESULT> =
-        Composed(executor, principal, retry, name, steps + ChainStep.Each({ items(it as R) }, uowFactory, params))
+        Composed(
+            executor, principal, retry, name, allOrNothing,
+            steps + ChainStep.Each({ items(it as R) }, uowFactory, params),
+        )
 
     /**
      * Runs the chain and returns the steps' results, roundtripped over the written models. A retry runs every step
      * again: every unit is built again, and every lambda runs again. When no retry is left, a failure that one unit
      * owns goes to that unit's `onFailure`: a unique violation of its row, or of a model only its row holds events for,
      * and any failure of a chain of one `then`. Its answer becomes its result, and the chain runs again without it, in
-     * an attempt that takes no retry. A failure no unit owns is rethrown. A unit is found again by its name and
-     * idempotency key, or by its place for a `then` step: a `thenEach` item without a key that owns a failure has no
-     * such identity, so its failure is rethrown. Every keyed unit whose row is stored already costs one attempt, so a
-     * keyed `thenEach` over many items is a poor fit. Every unit's block in one attempt reads one instant from its
-     * `clock`, so the units decide on one `now`; the next attempt reads a new one.
+     * an attempt that takes no retry. A failure no unit owns is rethrown, and so is every failure of a chain started
+     * with [Composing.allOrNothing]. A unit is found again by its name and idempotency key, or by its place for a
+     * `then` step: a `thenEach` item without a key that owns a failure has no such identity, so its failure is
+     * rethrown. Every keyed unit whose row is stored already costs one attempt, so a keyed `thenEach` over many items
+     * is a poor fit. Every unit's block in one attempt reads one instant from its `clock`, so the units decide on one
+     * `now`; the next attempt reads a new one.
      */
     suspend fun execute(): R = executor.execute(this, failed = null)
 

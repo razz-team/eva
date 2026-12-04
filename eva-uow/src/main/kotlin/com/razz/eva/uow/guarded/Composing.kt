@@ -13,7 +13,16 @@ class Composing<P : Principal<*>> internal constructor(
     private val principal: P,
     private val retry: Retry?,
     private val name: String?,
+    private val allOrNothing: Boolean,
 ) {
+
+    /**
+     * The same chain, written all or nothing. By default a failed write that one unit owns goes to that unit's
+     * `onFailure`, and the chain runs again without the unit, so `compose(...).then(a).then(b)` fails as
+     * `execute(a); execute(b)` would. All or nothing, the chain asks no unit's `onFailure`, a one-unit chain's
+     * included: every failure its retry does not take is rethrown, and a [ChainFailed] given to `execute` is told.
+     */
+    fun allOrNothing(): Composing<P> = Composing(executor, principal, retry, name, allOrNothing = true)
 
     /**
      * Adds the unit [uowFactory] builds as the first step. [params] runs in each attempt, after the unit is built,
@@ -25,5 +34,7 @@ class Composing<P : Principal<*>> internal constructor(
         params: suspend InstantiationContext.() -> PARAMS,
     ): Composed<P, RESULT>
         where PARAMS : UowParams<PARAMS>, RESULT : Any, UOW : GuardedUnitOfWork<P, *, PARAMS, RESULT> =
-        Composed(executor, principal, retry, name, listOf(ChainStep.One(ChainUnit(uowFactory) { params() })))
+        Composed(
+            executor, principal, retry, name, allOrNothing, listOf(ChainStep.One(ChainUnit(uowFactory) { params() })),
+        )
 }
