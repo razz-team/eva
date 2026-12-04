@@ -330,18 +330,20 @@ class UnitOfWorkExecutor(
         val final = ran.last().changes
         val order = chainOrder(name, ran.map { it.changes.persistOrder })
         val owner = ownerOf(ex, ran, rows, final, order, chain.isOneUnit)
-        val duplicate = ex is UniqueUowEventRecordViolationException || ex is UniqueModelRecordViolationException
-        val countedAs = owner?.uow?.name()?.takeIf { duplicate } ?: name
-        incrementPersistenceExceptionMetric(ex, countedAs, currentAttempt, false)
-        if (owner == null) throw ex
-        val answer = suspend { withContext(PrimaryConnectionRequiredFlag) { owner.prepared.failed(ex) } }
-        if (chain.isOneUnit) return ChainFailure.Answered(answer())
         // each unit is dropped once, and a run drops no more units than the failed attempt listed
-        val identity = owner.identity
-        if (identity == null || identity in dropped || dropped.count() >= attempt.listed) throw ex
-        dropped.drop(identity, answer())
+        val identity = owner?.identity?.takeIf { it !in dropped && dropped.count() < attempt.listed }
+        val asked = owner?.takeIf { chain.isOneUnit || identity != null }
+        // a duplicate counts under its unit only when that unit's onFailure answers it
+        val duplicate = ex is UniqueUowEventRecordViolationException || ex is UniqueModelRecordViolationException
+        val countedAs = asked?.uow?.name()?.takeIf { duplicate } ?: name
+        incrementPersistenceExceptionMetric(ex, countedAs, currentAttempt, false)
+        if (asked == null) throw ex
+        val answer = withContext(PrimaryConnectionRequiredFlag) { asked.prepared.failed(ex) }
+        if (chain.isOneUnit) return ChainFailure.Answered(answer)
+        val skipped = checkNotNull(identity) { "${asked.uow.label()} was asked without an identity to skip it by" }
+        dropped.drop(skipped, answer)
         logger.warn(ex) {
-            "Chain $name runs again without ${owner.uow.label()}, answered by its onFailure. " +
+            "Chain $name runs again without ${asked.uow.label()}, answered by its onFailure. " +
                 "Attempt: ${currentAttempt + 1}"
         }
         return ChainFailure.Again(retried = false)

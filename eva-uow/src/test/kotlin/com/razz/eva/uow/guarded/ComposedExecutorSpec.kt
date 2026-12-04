@@ -574,12 +574,14 @@ class ComposedExecutorSpec : FunSpec({
             val asked = mutableListOf<String>()
             coEvery { departments.add(any(), any<Department<*>>()) } throws modelTaken(taken)
             shouldThrow<UniqueModelRecordViolationException> {
-                uowx.compose(TestPrincipal, null)
+                uowx.compose(TestPrincipal, null, "Unanswered")
                     .then(moves("First")) { proving(x) }
                     .thenEach({ listOf(taken) }, asked("AddsEach", asked) { add(taken) }) { StepParams(null) }
                     .execute()
             }
             asked shouldBe listOf()
+            exceptionsCounted("AddsEach", false) shouldBe 0
+            exceptionsCounted("Unanswered", false) shouldBe 1
         }
 
         test("under Unspecified, a batch of one class and kind belongs to the one unit that writes into it") {
@@ -735,7 +737,7 @@ class ComposedExecutorSpec : FunSpec({
             val asked = mutableListOf<String>()
             refusing = { row -> if (row.uowName == UowName("A")) throw rowTaken(row) }
             shouldThrow<UniqueUowEventRecordViolationException> {
-                uowx.compose(TestPrincipal, null)
+                uowx.compose(TestPrincipal, null, "Bounded")
                     .then(keyed("A", { _, _ -> asked += "A"; "A" }) { notChanged(home) }) {
                         attempts += 1
                         KeyedStepParams(null, idempotencyKey("a$attempts"))
@@ -745,6 +747,8 @@ class ComposedExecutorSpec : FunSpec({
             }
             asked shouldBe listOf("A", "A")
             attempts shouldBe 3
+            exceptionsCounted("A", false) shouldBe 2
+            exceptionsCounted("Bounded", false) shouldBe 1
         }
 
         test("when every unit was dropped, nothing is written and the chain returns their answers") {
