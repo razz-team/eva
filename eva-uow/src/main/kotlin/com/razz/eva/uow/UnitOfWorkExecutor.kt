@@ -35,7 +35,6 @@ import com.razz.eva.uow.guarded.ChainStep
 import com.razz.eva.uow.guarded.ChainWrite
 import com.razz.eva.uow.guarded.Composed
 import com.razz.eva.uow.guarded.Composing
-import com.razz.eva.uow.guarded.Dropped
 import com.razz.eva.uow.guarded.GuardedUnitOfWork
 import com.razz.eva.uow.guarded.Kept
 import com.razz.eva.uow.guarded.Ran
@@ -213,7 +212,8 @@ class UnitOfWorkExecutor(
             // only the retries the chain's retry granted: a fresh attempt after a dropped unit takes none
             var retries = 0
             val run = InstantiationContext.Run()
-            val dropped = Dropped()
+            // the units this run dropped, each with the result its onFailure returned
+            val dropped = mutableMapOf<SkipIdentity, Any>()
             while (true) {
                 val now = clock.instant()
                 val attempt = performChain(chain, currentAttempt, run, now, uowSpan, dropped) {
@@ -314,7 +314,7 @@ class UnitOfWorkExecutor(
         name: String,
         currentAttempt: Int,
         retries: Int,
-        dropped: Dropped,
+        dropped: MutableMap<SkipIdentity, Any>,
         uowSpan: Span,
     ): ChainFailure {
         uowSpan.addEvent(
@@ -334,7 +334,7 @@ class UnitOfWorkExecutor(
         // a one-unit chain's unit answers every failure, as execute's does
         val asked = if (chain.isOneUnit) write.ran.single() else ownerOf(ex, write)?.takeIf { owner ->
             // each unit is dropped once, and a run drops no more units than the failed attempt listed
-            owner.identity.let { it != null && it !in dropped && dropped.count() < attempt.listed }
+            owner.identity.let { it != null && it !in dropped && dropped.size < attempt.listed }
         }
         // a duplicate counts under its unit only when that unit's onFailure answers it
         val duplicate = ex is UniqueUowEventRecordViolationException || ex is UniqueModelRecordViolationException
@@ -346,7 +346,7 @@ class UnitOfWorkExecutor(
         val skipped = checkNotNull(asked.identity) {
             "${asked.uow.label()} was asked without an identity to skip it by"
         }
-        dropped.drop(skipped, answer)
+        dropped[skipped] = answer
         logger.warn(ex) {
             "Chain $name runs again without ${asked.uow.label()}, answered by its onFailure. " +
                 "Attempt: ${currentAttempt + 1}"
@@ -363,7 +363,7 @@ class UnitOfWorkExecutor(
         run: InstantiationContext.Run,
         now: Instant,
         uowSpan: Span,
-        dropped: Dropped,
+        dropped: Map<SkipIdentity, Any>,
         named: (String) -> Unit,
     ): ChainAttempt<P> {
         val steps = mutableListOf<List<ChainSlot>>()
@@ -376,7 +376,7 @@ class UnitOfWorkExecutor(
             // a then step keeps its place in every attempt; a thenEach item does not
             val place = SkipIdentity.Step(index).takeIf { step is ChainStep.One }
             steps += units.map { unit ->
-                if (place != null && place in dropped) return@map Kept(dropped.resultOf(place))
+                if (place != null && place in dropped) return@map Kept(dropped.getValue(place))
                 val context = InstantiationContext.External(attempt, chain.principal, run)
                 // a later unit starts from the earlier units' changes, the guarded models they changed locked
                 val handOff = last?.let { before ->
@@ -394,7 +394,7 @@ class UnitOfWorkExecutor(
                     keys.admit(prepared.uow, key)
                     SkipIdentity.Keyed(unitName, key)
                 }
-                if (keyed != null && keyed in dropped) return@map Kept(dropped.resultOf(keyed))
+                if (keyed != null && keyed in dropped) return@map Kept(dropped.getValue(keyed))
                 val rowId = UowEvent.Id.random()
                 val changes = instrumentedPerform(unitName) { acquisitions ->
                     withContext(PrimaryConnectionRequiredFlag + acquisitions + uowSpan.asContextElement()) {

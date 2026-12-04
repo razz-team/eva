@@ -66,21 +66,6 @@ internal sealed interface SkipIdentity {
     data class Step(val index: Int) : SkipIdentity
 }
 
-/** The units a run dropped, each with the result its `onFailure` returned. */
-internal class Dropped {
-    private val results = LinkedHashMap<SkipIdentity, Any>()
-
-    fun count(): Int = results.size
-
-    operator fun contains(identity: SkipIdentity): Boolean = identity in results
-
-    fun resultOf(identity: SkipIdentity): Any = results.getValue(identity)
-
-    fun drop(identity: SkipIdentity, result: Any) {
-        results[identity] = result
-    }
-}
-
 /**
  * The unit of a chain of more than one unit that a failed write belongs to, whose `onFailure` answers it, or null when
  * no single unit owns it. A row's unique violation belongs to the unit the row was written for. A model's unique
