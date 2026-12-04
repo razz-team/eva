@@ -100,8 +100,8 @@ internal fun <P : Principal<*>> askedFor(
     // a one-unit chain's unit answers every failure, as execute's does
     chain.isOneUnit -> write.ran.single()
     else -> ownerOf(ex, write)?.takeIf { owner ->
-        // each unit is dropped once, and a run drops no more units than the failed attempt listed
-        owner.identity.let { it != null && it !in dropped && dropped.size < listed }
+        // a run drops no more units than the failed attempt listed; a dropped unit is kept before its block runs again
+        owner.identity != null && dropped.size < listed
     }
 }
 

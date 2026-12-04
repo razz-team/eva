@@ -29,9 +29,9 @@ import com.razz.eva.uow.OtelAttributes.UOW_NAME
 import com.razz.eva.uow.OtelAttributes.UOW_OPERATION
 import com.razz.eva.uow.OtelAttributes.WILL_RETRY
 import com.razz.eva.uow.UnitOfWorkExecutor.ClassToUow
+import com.razz.eva.uow.guarded.ChainFailed
 import com.razz.eva.uow.guarded.ChainKeys
 import com.razz.eva.uow.guarded.ChainSlot
-import com.razz.eva.uow.guarded.ChainFailed
 import com.razz.eva.uow.guarded.ChainStep
 import com.razz.eva.uow.guarded.ChainWrite
 import com.razz.eva.uow.guarded.Composed
@@ -41,13 +41,13 @@ import com.razz.eva.uow.guarded.Kept
 import com.razz.eva.uow.guarded.Ran
 import com.razz.eva.uow.guarded.RanUnit
 import com.razz.eva.uow.guarded.SkipIdentity
+import com.razz.eva.uow.guarded.askedFor
 import com.razz.eva.uow.guarded.checkChainConfiguration
 import com.razz.eva.uow.guarded.checkChainResult
 import com.razz.eva.uow.guarded.checkSameGuarding
 import com.razz.eva.uow.guarded.checkVersions
-import com.razz.eva.uow.guarded.tell
 import com.razz.eva.uow.guarded.locksOf
-import com.razz.eva.uow.guarded.askedFor
+import com.razz.eva.uow.guarded.tell
 import io.opentelemetry.api.OpenTelemetry
 import io.opentelemetry.api.common.AttributeKey
 import io.opentelemetry.api.common.Attributes

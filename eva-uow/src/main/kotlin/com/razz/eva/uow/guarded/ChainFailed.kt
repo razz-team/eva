@@ -13,7 +13,8 @@ package com.razz.eva.uow.guarded
  * the write's transaction has ended: rolled back, or committed when the failure came after the write, in publishing a
  * row or building a result. It runs in the caller's coroutine context, without the primary-read flag the blocks and
  * lambdas run under. [ex] is the exception `execute` then throws, the same instance. If [ran] throws, its exception is
- * added to [ex] as suppressed, and [ex] is rethrown.
+ * added to [ex] as suppressed, and [ex] is rethrown. It is told on cancellation too, where [ex] is the
+ * `CancellationException` and suspending work in [ran] fails and is added as suppressed. An `Error` is not told.
  */
 fun interface ChainFailed {
     suspend fun ran(units: List<RanUnit>, ex: Exception)

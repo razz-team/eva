@@ -751,6 +751,19 @@ class ComposedExecutorSpec : FunSpec({
             exceptionsCounted("Bounded", false) shouldBe 1
         }
 
+        test("a run drops as many units as an attempt listed, more than the chain has steps") {
+            val x = employee(department = home.id())
+            val items = (1..3).map { employee(department = home.id()) }
+            refuseKeys("i1", "i2", "i3")
+            val (first, each) = uowx.compose(TestPrincipal, null)
+                .then(moves("First")) { proving(x) }
+                .thenEach({ items }, keyedMoves("Item")) { e -> provingKeyed(e, "i${items.indexOf(e) + 1}") }
+                .execute()
+            (first as Employee).id() shouldBe x.id()
+            each shouldBe List(3) { "answered by Item" }
+            events.map { it.uowName.toString() } shouldBe listOf("First")
+        }
+
         test("when every unit was dropped, nothing is written and the chain returns their answers") {
             refuseKeys("a", "b")
             val (a, b) = uowx.compose(TestPrincipal, null)
