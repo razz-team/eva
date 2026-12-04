@@ -60,35 +60,27 @@ internal class ChainUnit<P, PARAMS, RESULT, UOW>(
         attempt: InstantiationContext,
         earlier: Any?,
         admit: (GuardedUnitOfWork<P, *, *, *>) -> Unit,
-    ): Prepared<P> {
+    ): Prepared<P, PARAMS> {
         val uow = uowFactory(context)
         admit(uow)
-        val built = withContext(PrimaryConnectionRequiredFlag) { attempt.params(earlier) }
-        return Prepared(
-            uow = uow,
-            idempotencyKey = built.idempotencyKey,
-            perform = { principal -> uow.tryPerform(principal, built) },
-            failed = { ex -> uow.onFailure(built, ex) },
-            row = { id, events -> PersistedRow(id, uow.name(), built, events) },
-        )
+        return Prepared(uow, withContext(PrimaryConnectionRequiredFlag) { attempt.params(earlier) })
     }
 }
 
 /** A unit built for an attempt, with its params: what runs its block, answers its failure, and writes its row. */
-internal class Prepared<P : Principal<*>>(
-    val uow: GuardedUnitOfWork<P, *, *, *>,
-    val idempotencyKey: IdempotencyKey?,
-    private val perform: suspend (P) -> Changes<*>,
-    private val failed: suspend (PersistenceException) -> Any,
-    private val row: (UowEvent.Id, List<ModelEvent<out ModelId<out Comparable<*>>>>) -> PersistedRow<*>,
+internal class Prepared<P : Principal<*>, PARAMS : UowParams<PARAMS>>(
+    val uow: GuardedUnitOfWork<P, *, PARAMS, *>,
+    private val params: PARAMS,
 ) {
-    suspend fun perform(principal: P): Changes<*> = perform.invoke(principal)
+    val idempotencyKey: IdempotencyKey? = params.idempotencyKey
+
+    suspend fun perform(principal: P): Changes<*> = uow.tryPerform(principal, params)
 
     /** The unit's own `onFailure`, with the params and the reads of the attempt that built it. */
-    suspend fun failed(ex: PersistenceException): Any = failed.invoke(ex)
+    suspend fun failed(ex: PersistenceException): Any = uow.onFailure(params, ex)
 
     fun row(id: UowEvent.Id, events: List<ModelEvent<out ModelId<out Comparable<*>>>>): PersistedRow<*> =
-        row.invoke(id, events)
+        PersistedRow(id, uow.name(), params, events)
 }
 
 /** What a unit of an attempt left for the chain's result: the unit as it ran, or the result kept for a dropped one. */
@@ -101,7 +93,7 @@ internal sealed interface ChainSlot {
  * attempt finds it again if it is dropped ([identity], null for a unit no later attempt can tell apart).
  */
 internal class Ran<P : Principal<*>>(
-    val prepared: Prepared<P>,
+    val prepared: Prepared<P, *>,
     val rowId: UowEvent.Id,
     val changes: Changes<*>,
     val identity: SkipIdentity?,

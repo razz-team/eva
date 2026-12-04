@@ -19,7 +19,6 @@ import com.razz.eva.uow.Clocks.fixedUTC
 import com.razz.eva.uow.Clocks.millisUTC
 import com.razz.eva.uow.ExecutionContext
 import com.razz.eva.uow.InstantiationContext
-import com.razz.eva.uow.PersistedRow
 import com.razz.eva.uow.TestPrincipal
 import com.razz.eva.uow.composable.ChangesDsl
 import com.razz.eva.uow.composable.UnitOfWork
@@ -59,13 +58,7 @@ class ChainRowsSpec : FunSpec({
         ) {
             override suspend fun tryPerform(principal: TestPrincipal, params: StepParams) = changes { body() }
         }
-        val prepared = Prepared(
-            uow = uow,
-            idempotencyKey = null,
-            perform = { uow.tryPerform(it, StepParams(null)) },
-            failed = { throw it },
-            row = { id, events -> PersistedRow(id, "unit", StepParams(null), events) },
-        )
+        val prepared = Prepared(uow, StepParams(null))
         return Ran(prepared, UowEvent.Id.random(), prepared.perform(TestPrincipal), identity = null)
     }
     fun child(body: suspend ChangesDsl.() -> Any) = { ctx: ExecutionContext ->
