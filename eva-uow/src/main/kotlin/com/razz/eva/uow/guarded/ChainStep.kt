@@ -1,11 +1,15 @@
 package com.razz.eva.uow.guarded
 
+import com.razz.eva.IdempotencyKey
+import com.razz.eva.domain.ModelEvent
+import com.razz.eva.domain.ModelId
 import com.razz.eva.domain.Principal
+import com.razz.eva.events.UowEvent
 import com.razz.eva.persistence.PrimaryConnectionRequiredFlag
 import com.razz.eva.uow.Changes
 import com.razz.eva.uow.ExecutionContext
 import com.razz.eva.uow.InstantiationContext
-import com.razz.eva.uow.PersistedStep
+import com.razz.eva.uow.PersistedRow
 import com.razz.eva.uow.UowParams
 import kotlinx.coroutines.withContext
 
@@ -45,32 +49,42 @@ internal class ChainUnit<P, PARAMS, RESULT, UOW>(
     private val params: suspend InstantiationContext.() -> PARAMS,
 ) where P : Principal<*>, PARAMS : UowParams<PARAMS>, RESULT : Any, UOW : GuardedUnitOfWork<P, *, PARAMS, RESULT> {
 
-    /**
-     * Builds the unit with [context], has [admit] check it, builds its params under the primary-read flag, and runs
-     * its block with [perform] around it.
-     */
-    suspend fun run(
+    /** Builds the unit with [context], has [admit] check it, and builds its params under the primary-read flag. */
+    suspend fun prepare(
         context: ExecutionContext,
         attempt: InstantiationContext,
-        principal: P,
         admit: (GuardedUnitOfWork<P, *, *, *>) -> Unit,
-        perform: suspend (String, suspend () -> Changes<*>) -> Changes<*>,
-    ): Ran<P> {
+    ): Prepared<P> {
         val uow = uowFactory(context)
         admit(uow)
         val built = withContext(PrimaryConnectionRequiredFlag) { attempt.params() }
-        check(built.idempotencyKey == null) {
-            "${uow.name().ifEmpty { "A guarded unit of work" }} carries an idempotency key, and a chain writes one " +
-                "row for all its units: run it with execute, or drop the key"
-        }
-        val changes = perform(uow.name()) { uow.tryPerform(principal, built) }
-        return Ran(uow, PersistedStep(uow.name(), built), changes)
+        return Prepared(
+            uow = uow,
+            idempotencyKey = built.idempotencyKey,
+            perform = { principal -> uow.tryPerform(principal, built) },
+            row = { id, events -> PersistedRow(id, uow.name(), built, events) },
+        )
     }
+}
 
-    /** A unit an attempt ran: the unit, its params for the audit row, and the changes its block returned. */
-    class Ran<P : Principal<*>>(
-        val uow: GuardedUnitOfWork<P, *, *, *>,
-        val step: PersistedStep<*>,
-        val changes: Changes<*>,
-    )
+/** A unit built for an attempt, with its params: what runs its block, and what writes its row. */
+internal class Prepared<P : Principal<*>>(
+    val uow: GuardedUnitOfWork<P, *, *, *>,
+    val idempotencyKey: IdempotencyKey?,
+    private val perform: suspend (P) -> Changes<*>,
+    private val row: (UowEvent.Id, List<ModelEvent<out ModelId<out Comparable<*>>>>) -> PersistedRow<*>,
+) {
+    suspend fun perform(principal: P): Changes<*> = perform.invoke(principal)
+
+    fun row(id: UowEvent.Id, events: List<ModelEvent<out ModelId<out Comparable<*>>>>): PersistedRow<*> =
+        row.invoke(id, events)
+}
+
+/** A unit an attempt ran: the unit and its params, the id of its row, and the changes its block returned. */
+internal class Ran<P : Principal<*>>(
+    val prepared: Prepared<P>,
+    val rowId: UowEvent.Id,
+    val changes: Changes<*>,
+) {
+    val uow: GuardedUnitOfWork<P, *, *, *> = prepared.uow
 }

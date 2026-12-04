@@ -9,9 +9,10 @@ import com.razz.eva.uow.UowParams
 
 /**
  * A chain of one step or more, run by [UnitOfWorkExecutor.compose]: guarded units of work under one principal, written
- * in one transaction. Each unit's block starts from the changes of the unit before it, and a guarded model one unit
- * changed is locked for every later unit ([ChainOverlapException]). [R] is the results of its steps, nested left to
- * right in pairs: two steps destructure as `val (a, b) = ...`, three as `val (ab, c) = ...`.
+ * in one transaction, with a `uow_events` row for each unit under its own name, params and idempotency key, holding
+ * the events its block raised. Each unit's block starts from the changes of the unit before it, and a guarded model one
+ * unit changed is locked for every later unit ([ChainOverlapException]). [R] is the results of its steps, nested left
+ * to right in pairs: two steps destructure as `val (a, b) = ...`, three as `val (ab, c) = ...`.
  */
 class Composed<P : Principal<*>, R> internal constructor(
     private val executor: UnitOfWorkExecutor,
@@ -20,6 +21,9 @@ class Composed<P : Principal<*>, R> internal constructor(
     internal val name: String?,
     internal val steps: List<ChainStep<P>>,
 ) {
+
+    // A chain of one then: it runs as execute runs its unit
+    internal val isOneUnit: Boolean = steps.size == 1
 
     /** Adds the unit [uowFactory] builds as the next step, as [Composing.then] adds the first. */
     fun <PARAMS, RESULT, UOW> then(

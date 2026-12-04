@@ -1,6 +1,7 @@
 package com.razz.eva.uow
 
 import com.razz.eva.domain.Model
+import com.razz.eva.domain.ModelEvent
 import com.razz.eva.domain.Principal
 import com.razz.eva.events.UowEvent
 import com.razz.eva.persistence.ConnectionAcquisitionCounter
@@ -26,17 +27,19 @@ import com.razz.eva.uow.OtelAttributes.UOW_NAME
 import com.razz.eva.uow.OtelAttributes.UOW_OPERATION
 import com.razz.eva.uow.OtelAttributes.WILL_RETRY
 import com.razz.eva.uow.UnitOfWorkExecutor.ClassToUow
-import com.razz.eva.uow.guarded.ChainUnit
+import com.razz.eva.uow.guarded.ChainKeys
 import com.razz.eva.uow.guarded.Composed
 import com.razz.eva.uow.guarded.Composing
 import com.razz.eva.uow.guarded.GuardedUnitOfWork
 import com.razz.eva.uow.guarded.Guarding
+import com.razz.eva.uow.guarded.Ran
 import com.razz.eva.uow.guarded.chainGuarding
 import com.razz.eva.uow.guarded.chainOrder
 import com.razz.eva.uow.guarded.checkChainConfiguration
 import com.razz.eva.uow.guarded.checkChainResult
 import com.razz.eva.uow.guarded.checkVersions
 import com.razz.eva.uow.guarded.locksOf
+import com.razz.eva.uow.guarded.rowsOf
 import io.opentelemetry.api.OpenTelemetry
 import io.opentelemetry.api.common.AttributeKey
 import io.opentelemetry.api.common.Attributes
@@ -179,18 +182,19 @@ class UnitOfWorkExecutor(
     }
 
     /**
-     * Starts a chain of guarded units of work that run under [principal] and are written in one transaction. The
-     * chain retries as a whole, with [retry]; the units' own configurations are not used. The chain is named after
-     * its first unit.
+     * Starts a chain of guarded units of work that run under [principal] and are written in one transaction, each unit
+     * with its own `uow_events` row, as [execute] writes it. The chain retries as a whole, with [retry]; the units' own
+     * retries are not used. The chain's span and timers are named after its first unit.
      */
     fun <P : Principal<*>> compose(principal: P, retry: Retry?): Composing<P> =
         Composing(this, principal, retry, name = null)
 
-    /** As [compose], with the name the chain's spans, metrics and `uow_events` row carry. */
+    /** As [compose], with the name the chain's span and timers carry. Each unit's row keeps its own unit's name. */
     fun <P : Principal<*>> compose(principal: P, retry: Retry?, name: String): Composing<P> =
         Composing(this, principal, retry, name)
 
-    // Runs the chain's attempts: performs every step, checks every result and version, persists once, publishes once.
+    // Runs the chain's attempts: performs every step, checks every result and version, persists once with a row per
+    // unit, and publishes the rows.
     internal suspend fun <P : Principal<*>, R> execute(chain: Composed<P, R>): R {
         val startTime = System.nanoTime()
         var name = chain.name ?: "<chain>"
@@ -216,7 +220,8 @@ class UnitOfWorkExecutor(
                 val order = chainOrder(name, ran.map { it.changes.persistOrder })
                 uowSpan.setAttribute(MODEL_ID, final.modelChangesToPersist.map { it.id.stringValue() })
                 uowSpan.setAttribute(PRINCIPAL_ID, chain.principal.id.toString())
-                val (uowEvent, persisted) = try {
+                val rows = rowsOf(ran, final)
+                val (uowEvents, persisted) = try {
                     // a version conflict retries first: the result checks judge the state the retry reads
                     checkVersions(final)
                     ran.forEach { checkChainResult(it.uow.name(), it.changes, final) }
@@ -224,8 +229,7 @@ class UnitOfWorkExecutor(
                         withContext(uowSpan.asContextElement()) {
                             persistingSpan(name).use {
                                 persisting.persist(
-                                    uowName = name,
-                                    steps = ran.map { it.step },
+                                    rows = rows,
                                     principal = chain.principal,
                                     modelChanges = final.modelChangesToPersist,
                                     entityChanges = final.entityChangesToPersist,
@@ -253,9 +257,10 @@ class UnitOfWorkExecutor(
                     logger.warn(ex) { "Retrying chain: $name. Attempt: $currentAttempt" }
                     continue
                 }
-                incrementEventsMetric(final.modelChangesToPersist, name)
-                persisting.publish(uowEvent)
-                uowSpan.setAttribute(UOW_ID, uowEvent.id.toString())
+                rows.forEach { incrementEventsMetric(it.modelEvents, it.uowName) }
+                uowEvents.forEach { persisting.publish(it) }
+                // as execute does; a longer chain names each row on its unit's span
+                if (chain.isOneUnit) uowSpan.setAttribute(UOW_ID, uowEvents.single().id.toString())
                 return chain.results(
                     steps.map { units -> units.map { result(it.changes, final.modelChangesToPersist, persisted) } },
                 )
@@ -278,10 +283,11 @@ class UnitOfWorkExecutor(
         now: Instant,
         uowSpan: Span,
         named: (String) -> Unit,
-    ): List<List<ChainUnit.Ran<P>>> {
-        val steps = mutableListOf<List<ChainUnit.Ran<P>>>()
+    ): List<List<Ran<P>>> {
+        val steps = mutableListOf<List<Ran<P>>>()
         var last: Changes<*>? = null
         var guarding: Guarding? = null
+        val keys = ChainKeys()
         for (step in chain.steps) steps += step.units().map { unit ->
             val context = InstantiationContext.External(attempt, chain.principal, run)
             // a later unit starts from the earlier units' changes, the guarded models they changed locked
@@ -289,27 +295,25 @@ class UnitOfWorkExecutor(
                 checkNotNull(earlier.accumulator).handOff(locksOf(earlier, checkNotNull(guarding)))
             }
             val executionContext = ExecutionContext(Clocks.fixedUTC(now), openTelemetry, handOff, context)
-            val one = unit.run(
-                context = executionContext,
-                attempt = context,
-                principal = chain.principal,
-                admit = { uow ->
-                    if (last == null) named(uow.name())
-                    checkBuiltFor(uow, context)
-                    guarding = chainGuarding(uow, guarding)
-                    checkChainConfiguration(uow)
-                },
-                perform = { unitName, block ->
-                    instrumentedPerform(unitName) { acquisitions ->
-                        withContext(PrimaryConnectionRequiredFlag + acquisitions + uowSpan.asContextElement()) {
-                            performingSpan(unitName).use { block() }
-                        }
-                    }
-                },
-            )
-            checkOutcome(one.uow, one.changes, one.uow.name())
-            last = one.changes
-            one
+            val prepared = unit.prepare(executionContext, context) { uow ->
+                if (last == null) named(uow.name())
+                checkBuiltFor(uow, context)
+                guarding = chainGuarding(uow, guarding)
+                checkChainConfiguration(uow)
+            }
+            prepared.idempotencyKey?.let { keys.admit(prepared.uow, it) }
+            val unitName = prepared.uow.name()
+            val rowId = UowEvent.Id.random()
+            val changes = instrumentedPerform(unitName) { acquisitions ->
+                withContext(PrimaryConnectionRequiredFlag + acquisitions + uowSpan.asContextElement()) {
+                    performingSpan(unitName)
+                        .apply { if (!chain.isOneUnit) setAttribute(UOW_ID, rowId.toString()) }
+                        .use { prepared.perform(chain.principal) }
+                }
+            }
+            checkOutcome(prepared.uow, changes, unitName)
+            last = changes
+            Ran(prepared, rowId, changes)
         }
         return steps
     }
@@ -414,7 +418,7 @@ class UnitOfWorkExecutor(
             PRINCIPAL_ID,
             principal.id.toString(),
         )
-        incrementEventsMetric(changes.modelChangesToPersist, name)
+        incrementEventsMetric(changes.modelChangesToPersist.flatMap { it.modelEvents }, name)
         return changes
     }
 
@@ -546,8 +550,8 @@ class UnitOfWorkExecutor(
         return (factory as (ExecutionContext) -> UOW)(executionContext)
     }
 
-    private fun incrementEventsMetric(modelChanges: List<ModelChange>, uowName: String) {
-        modelChanges.flatMap { it.modelEvents }
+    private fun incrementEventsMetric(modelEvents: List<ModelEvent<*>>, uowName: String) {
+        modelEvents
             .forEach { modelEvent ->
                 eventsMetric.add(
                     1,

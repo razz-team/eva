@@ -15,6 +15,8 @@ import com.razz.eva.domain.ModelState.PersistentState.Companion.persistentState
 import com.razz.eva.domain.Ration.BUBALEH
 import com.razz.eva.domain.Version.Companion.V1
 import com.razz.eva.domain.Version.Companion.version
+import com.razz.eva.IdempotencyKey.Companion.idempotencyKey
+import com.razz.eva.events.EventPublisher
 import com.razz.eva.events.UowEvent
 import com.razz.eva.events.UowEvent.UowName
 import com.razz.eva.persistence.PersistenceException
@@ -32,11 +34,13 @@ import com.razz.eva.uow.Clocks.fixedUTC
 import com.razz.eva.uow.Clocks.millisUTC
 import com.razz.eva.uow.ExecutionContext
 import com.razz.eva.uow.InstantiationContext
+import com.razz.eva.uow.OtelAttributes
 import com.razz.eva.uow.PersistOrder
 import com.razz.eva.uow.Persisting
 import com.razz.eva.uow.Retry.StaleRecordFixedRetry
 import com.razz.eva.uow.TestPrincipal
 import com.razz.eva.uow.UnitOfWorkExecutor
+import com.razz.eva.uow.UowParams
 import com.razz.eva.uow.WriteTxScope
 import com.razz.eva.uow.guarded.Fixtures.department
 import com.razz.eva.uow.guarded.Fixtures.employee
@@ -58,7 +62,7 @@ import kotlinx.coroutines.currentCoroutineContext
 import java.time.Duration.ofMillis
 import kotlin.reflect.KClass
 
-/** A chain of guarded units of work run by the executor: one write, one row, and a retry of the whole chain. */
+/** A chain of guarded units of work run by the executor: one write, a row per unit, and a retry of the whole chain. */
 class ComposedExecutorSpec : FunSpec({
 
     val clock = fixedUTC(millisUTC().instant())
@@ -68,6 +72,9 @@ class ComposedExecutorSpec : FunSpec({
     val departments = mockk<ModelRepository<DepartmentId, Department<*>>>()
     val aggregates = mockk<ModelRepository<DepartmentId, DeptAggregate<*>>>()
     val events = mutableListOf<UowEvent>()
+    val pending = mutableListOf<UowEvent>()
+    val published = mutableListOf<UowEvent>()
+    var publishing: (UowEvent) -> Unit = {}
     var transactions = 0
     val serializer = KotlinxParamsSerializer()
     val metricReader = InMemoryMetricReader.create()
@@ -75,7 +82,15 @@ class ComposedExecutorSpec : FunSpec({
     val uowx = UnitOfWorkExecutor(
         listOf(),
         Persisting(
-            transactionManager = WithCtxConnectionTransactionManager(beforeTxn = { transactions++ }),
+            // a row is stored only when its transaction commits
+            transactionManager = WithCtxConnectionTransactionManager(
+                beforeTxn = { transactions++ },
+                afterTxn = { _, _ ->
+                    events += pending
+                    pending.clear()
+                },
+                afterFailedTransaction = { pending.clear() },
+            ),
             modelRepos = ModelRepos(
                 Employee::class hasRepo employees,
                 Department::class hasRepo departments,
@@ -84,7 +99,13 @@ class ComposedExecutorSpec : FunSpec({
             entityRepos = EntityRepos(),
             eventRepository = object : EventRepository {
                 override suspend fun add(uowEvent: UowEvent) {
-                    events += uowEvent
+                    pending += uowEvent
+                }
+            },
+            eventPublisher = object : EventPublisher {
+                override suspend fun publish(uowEvent: UowEvent) {
+                    publishing(uowEvent)
+                    published += uowEvent
                 }
             },
             paramsSerializer = serializer,
@@ -104,30 +125,47 @@ class ComposedExecutorSpec : FunSpec({
         coEvery { departments.touch(any(), any<Department<*>>()) } answers { secondArg() }
         coEvery { aggregates.update(any(), any<DeptAggregate<*>>()) } answers { secondArg() }
         events.clear()
+        published.clear()
+        publishing = {}
         transactions = 0
     }
 
-    // A guarded unit of a chain: [body] writes, under the application's one Guarding unless the test gives another.
+    // A guarded unit of a chain: [body] writes, under the application's one Guarding unless the test gives another,
+    // and [failed] answers when the write fails.
+    fun <PARAMS : UowParams<PARAMS>> unitOf(
+        name: String,
+        configuration: Configuration,
+        guarding: Guarding,
+        unguarded: Set<KClass<out Model<*, *>>>,
+        failed: suspend (PARAMS, PersistenceException) -> Any,
+        body: suspend GuardedChangesDsl<TestProof<*>>.(PARAMS) -> Any,
+    ) = { ctx: ExecutionContext ->
+        object : GuardedUnitOfWork<TestPrincipal, TestProof<*>, PARAMS, Any>(ctx, configuration, guarding, unguarded) {
+            override fun name() = name
+            override suspend fun tryPerform(principal: TestPrincipal, params: PARAMS) = changes { body(params) }
+            override suspend fun onFailure(attempt: FailedAttempt, params: PARAMS, ex: PersistenceException) =
+                failed(params, ex)
+        }
+    }
+    val unguardedTypes = setOf(Department::class, DeptAggregate::class)
     fun unit(
         name: String,
         configuration: Configuration = Configuration.default(),
         guarding: Guarding = EmployeesGuarded,
-        unguarded: Set<KClass<out Model<*, *>>> = setOf(Department::class, DeptAggregate::class),
+        unguarded: Set<KClass<out Model<*, *>>> = unguardedTypes,
         body: suspend GuardedChangesDsl<TestProof<*>>.(StepParams) -> Any,
-    ) = { ctx: ExecutionContext ->
-        object : GuardedUnitOfWork<TestPrincipal, TestProof<*>, StepParams, Any>(
-            ctx, configuration, guarding, unguarded,
-        ) {
-            override fun name() = name
-            override suspend fun tryPerform(principal: TestPrincipal, params: StepParams) = changes { body(params) }
-            override suspend fun onFailure(attempt: FailedAttempt, params: StepParams, ex: PersistenceException) =
-                "answered by $name"
-        }
-    }
+    ) = unitOf(name, configuration, guarding, unguarded, { _, _ -> "answered by $name" }, body)
+    fun keyed(
+        name: String,
+        failed: suspend (KeyedStepParams, PersistenceException) -> Any = { _, _ -> "answered by $name" },
+        body: suspend GuardedChangesDsl<TestProof<*>>.(KeyedStepParams) -> Any,
+    ) = unitOf(name, Configuration.default(), EmployeesGuarded, unguardedTypes, failed, body)
     fun moves(name: String, configuration: Configuration = Configuration.default()) =
         unit(name, configuration) { p -> update(checkNotNull(p.employee).model()) { changeDepartment(away) } }
     fun InstantiationContext.proving(target: Employee, reloaded: Employee = target) =
         StepParams(proven(proof(target)) { reloaded })
+    fun InstantiationContext.provingKeyed(target: Employee, key: String) =
+        KeyedStepParams(proven(proof(target)) { target }, idempotencyKey(key))
     fun at(version: Long, e: Employee) =
         Employee(e.id(), e.name, e.departmentId, e.email, e.ration, persistentState(version(version), null))
     fun refusedBy(who: String, model: Model<*, *>) = "$who may not read or register ${model.id().stringValue()}: an " +
@@ -148,7 +186,7 @@ class ComposedExecutorSpec : FunSpec({
         .sumOf { it.value }
 
     context("one write") {
-        test("two steps write once, in one transaction, under one row whose params list both units") {
+        test("two units write two rows in one transaction, in run order, each as execute writes its unit's row") {
             val x = employee(department = home.id())
             val y = employee(department = home.id())
             val built = mutableListOf<StepParams>()
@@ -157,35 +195,60 @@ class ComposedExecutorSpec : FunSpec({
                 .then(moves("Second")) { proving(y).also { built += it } }
                 .execute()
             transactions shouldBe 1
-            val row = events.single()
-            row.uowName shouldBe UowName("First")
-            row.idempotencyKey shouldBe null
-            row.params shouldBe "{\"steps\":[" +
-                "{\"uow\":\"First\",\"params\":${serializer.serialize(built[0])}}," +
-                "{\"uow\":\"Second\",\"params\":${serializer.serialize(built[1])}}]}"
-            row.modelEvents.map { it.second } shouldBe listOf(
-                DepartmentChanged(x.id(), home.id(), away.id()),
-                DepartmentChanged(y.id(), home.id(), away.id()),
+            events.map { it.uowName } shouldBe listOf(UowName("First"), UowName("Second"))
+            events.map { it.params } shouldBe built.map { serializer.serialize(it) }
+            events.map { it.idempotencyKey } shouldBe listOf(null, null)
+            events.map { row -> row.modelEvents.map { it.second } } shouldBe listOf(
+                listOf(DepartmentChanged(x.id(), home.id(), away.id())),
+                listOf(DepartmentChanged(y.id(), home.id(), away.id())),
             )
+            events.map { it.principal } shouldBe listOf(TestPrincipal, TestPrincipal)
+            events.map { it.occurredAt }.distinct().size shouldBe 1
+            events.map { it.id }.distinct().size shouldBe 2
+            published shouldBe events
             (first as Employee).id() shouldBe x.id()
             (second as Employee).id() shouldBe y.id()
             coVerify(exactly = 2) { employees.update(any(), any<Employee>()) }
         }
 
-        test("the row escapes a unit's name") {
+        test("a unit that only keeps or touches a model writes and publishes a row with no events") {
             val x = employee(department = home.id())
-            var built: StepParams? = null
+            val y = employee(department = home.id())
             uowx.compose(TestPrincipal, null)
-                .then(moves("Moves \"quoted\" \\ back")) { proving(x).also { built = it } }
+                .then(unit("Keeps") { p -> notChanged(checkNotNull(p.employee).model()) }) { proving(x) }
+                .then(unit("Touches") { p -> touch(checkNotNull(p.employee).model()) }) { proving(y) }
+                .then(moves("Moves")) { proving(employee(department = home.id())) }
                 .execute()
-            events.single().params shouldBe "{\"steps\":[{\"uow\":\"Moves \\\"quoted\\\" \\\\ back\",\"params\":" +
-                "${serializer.serialize(checkNotNull(built))}}]}"
+            events.map { it.uowName.toString() to it.modelEvents.size } shouldBe listOf(
+                "Keeps" to 0, "Touches" to 0, "Moves" to 1,
+            )
+            published shouldBe events
         }
 
-        test("an explicit name goes on the row, the span and the timer; by default the first unit's name does") {
+        test("the rows are published in run order after the commit; a publish that throws stops the rest") {
             val x = employee(department = home.id())
-            uowx.compose(TestPrincipal, null, "Named").then(moves("First")) { proving(x) }.execute()
-            events.single().uowName shouldBe UowName("Named")
+            val y = employee(department = home.id())
+            val z = employee(department = home.id())
+            publishing = { if (it.uowName == UowName("Second")) throw IllegalStateException("broker down") }
+            shouldThrow<IllegalStateException> {
+                uowx.compose(TestPrincipal, null)
+                    .then(moves("First")) { proving(x) }
+                    .then(moves("Second")) { proving(y) }
+                    .then(moves("Third")) { proving(z) }
+                    .execute()
+            }.message shouldBe "broker down"
+            events.map { it.uowName.toString() } shouldBe listOf("First", "Second", "Third")
+            published shouldBe listOf(events[0])
+        }
+
+        test("an explicit name goes on the span and the timer, and each row carries its own unit's name") {
+            val x = employee(department = home.id())
+            val y = employee(department = home.id())
+            uowx.compose(TestPrincipal, null, "Named")
+                .then(moves("First")) { proving(x) }
+                .then(moves("Second")) { proving(y) }
+                .execute()
+            events.map { it.uowName } shouldBe listOf(UowName("First"), UowName("Second"))
             spanExporter.finishedSpanItems.count { it.name == "Named" } shouldBe 1
             metricReader.collectAllMetrics()
                 .filter { it.name == "uow.timer" }
@@ -193,7 +256,28 @@ class ComposedExecutorSpec : FunSpec({
                 .count { it.attributes.get(AttributeKey.stringKey("uow.name")) == "Named" } shouldBe 1
         }
 
-        test("the model.event counter counts each event once, under the chain's name, through a retry") {
+        test("each unit's span names its row; a one-unit chain names its row on the chain's span, as execute does") {
+            val x = employee(department = home.id())
+            val y = employee(department = home.id())
+            val uowId = AttributeKey.stringKey(OtelAttributes.UOW_ID)
+            spanExporter.reset()
+            uowx.compose(TestPrincipal, null, "Spanned")
+                .then(moves("SpannedFirst")) { proving(x) }
+                .then(moves("SpannedSecond")) { proving(y) }
+                .execute()
+            val spans = spanExporter.finishedSpanItems
+            spans.single { it.name == "Spanned" }.attributes.get(uowId) shouldBe null
+            val unitSpans = spans.filter { it.name.startsWith("Spanned") && it.name != "Spanned" }
+            unitSpans.mapNotNull { it.attributes.get(uowId) } shouldBe events.map { it.id.toString() }
+            events.clear()
+            spanExporter.reset()
+            uowx.compose(TestPrincipal, null, "Alone").then(moves("AloneFirst")) { proving(x) }.execute()
+            val alone = spanExporter.finishedSpanItems
+            alone.single { it.name == "Alone" }.attributes.get(uowId) shouldBe events.single().id.toString()
+            alone.single { it.name == "AloneFirst-perform" }.attributes.get(uowId) shouldBe null
+        }
+
+        test("the model.event counter counts each unit's own events once, under its own name, through a retry") {
             val x = employee(department = home.id())
             val y = employee(department = home.id())
             coEvery { employees.update(any(), any<Employee>()) } throws stale(x) andThenAnswer { secondArg() }
@@ -201,9 +285,9 @@ class ComposedExecutorSpec : FunSpec({
                 .then(moves("CountedFirst")) { proving(x) }
                 .then(moves("CountedSecond")) { proving(y) }
                 .execute()
-            counted("model.event", "Counted") shouldBe 2
-            counted("model.event", "CountedFirst") shouldBe 0
-            counted("model.event", "CountedSecond") shouldBe 0
+            counted("model.event", "Counted") shouldBe 0
+            counted("model.event", "CountedFirst") shouldBe 1
+            counted("model.event", "CountedSecond") shouldBe 1
         }
 
         test("an empty thenEach runs no unit: the chain writes the first step only, and the step's result is empty") {
@@ -214,8 +298,8 @@ class ComposedExecutorSpec : FunSpec({
                 .execute()
             (first as Employee).id() shouldBe x.id()
             none shouldBe listOf()
-            events.single().params shouldBe "{\"steps\":[{\"uow\":\"First\",\"params\":" +
-                "{\"employee\":{\"action\":\"test.write\",\"target\":\"${x.id().stringValue()}\"}}}]}"
+            events.single().params shouldBe
+                "{\"employee\":{\"action\":\"test.write\",\"target\":\"${x.id().stringValue()}\"}}"
         }
     }
 
@@ -344,6 +428,25 @@ class ComposedExecutorSpec : FunSpec({
         }
     }
 
+    context("idempotency keys") {
+        test("each unit's row carries its own key, and one key may serve units of other names") {
+            val x = employee(department = home.id())
+            val y = employee(department = home.id())
+            val z = employee(department = home.id())
+            val keyedMoves = { name: String ->
+                keyed(name) { p -> update(checkNotNull(p.employee).model()) { changeDepartment(away) } }
+            }
+            uowx.compose(TestPrincipal, null)
+                .then(keyedMoves("KeyedFirst")) { provingKeyed(x, "k") }
+                .then(keyedMoves("KeyedSecond")) { provingKeyed(y, "k") }
+                .then(moves("Unkeyed")) { proving(z) }
+                .execute()
+            events.map { it.uowName.toString() to it.idempotencyKey } shouldBe listOf(
+                "KeyedFirst" to idempotencyKey("k"), "KeyedSecond" to idempotencyKey("k"), "Unkeyed" to null,
+            )
+        }
+    }
+
     context("what a chain refuses before a unit's block runs") {
         test("a unit that holds another Guarding than the first unit's") {
             val x = employee(department = home.id())
@@ -378,22 +481,23 @@ class ComposedExecutorSpec : FunSpec({
             noWrites()
         }
 
-        test("a unit whose params carry an idempotency key") {
-            var performed = false
-            val keyed = { ctx: ExecutionContext ->
-                object : GuardedUnitOfWork<TestPrincipal, TestProof<*>, KeyedStepParams, String>(
-                    ctx, Configuration.default(), EmployeesGuarded, setOf(Department::class),
-                ) {
-                    override fun name() = "Keyed"
-                    override suspend fun tryPerform(principal: TestPrincipal, params: KeyedStepParams) =
-                        changes { performed = true; notChanged(home); "keyed" }
-                }
+        test("two units of one attempt with one name and key: the second, before its block") {
+            val x = employee(department = home.id())
+            val y = employee(department = home.id())
+            var performed = 0
+            val keyedMoves = keyed("Keyed") { p ->
+                performed += 1
+                update(checkNotNull(p.employee).model()) { changeDepartment(away) }
             }
             shouldThrow<IllegalStateException> {
-                uowx.compose(TestPrincipal, null).then(keyed) { KeyedStepParams() }.execute()
-            }.message shouldBe "Keyed carries an idempotency key, and a chain writes one row for all its units: run " +
-                "it with execute, or drop the key"
-            performed shouldBe false
+                uowx.compose(TestPrincipal, null)
+                    .then(keyedMoves) { provingKeyed(x, "k") }
+                    .then(keyedMoves) { provingKeyed(y, "k") }
+                    .execute()
+            }.message shouldBe "Keyed carries the idempotency key k, and an earlier unit of its chain with the same " +
+                "name carries it too. A chain writes one row per unit, deduped on name and key: give each unit its " +
+                "own key"
+            performed shouldBe 1
             noWrites()
         }
     }
@@ -516,8 +620,9 @@ class ComposedExecutorSpec : FunSpec({
                 .execute()
             updated.map { it.version() } shouldBe listOf(version(2))
             coVerify(exactly = 0) { employees.touch(any(), any<Employee>()) }
-            events.single().modelEvents.map { it.second } shouldBe listOf(
-                DepartmentChanged(x.id(), home.id(), away.id()),
+            events.map { row -> row.modelEvents.map { it.second } } shouldBe listOf(
+                listOf(),
+                listOf(DepartmentChanged(x.id(), home.id(), away.id())),
             )
         }
 
@@ -585,7 +690,7 @@ class ComposedExecutorSpec : FunSpec({
                 .then(unit("Keeps") { p -> notChanged(checkNotNull(p.employee).model()) }) { proving(x) }
                 .then(readsOnly) { proving(x) }
                 .execute()
-            events.size shouldBe 1
+            events.map { it.uowName.toString() } shouldBe listOf("Keeps", "ReadsOnly")
             events.clear()
             shouldThrow<StaleRecordException> {
                 uowx.compose(TestPrincipal, null)
