@@ -106,9 +106,8 @@ class GuardedUnitOfWorkSpec : FunSpec({
         "$uow registers $id at version 2, and model() returned it at version 1. Change the model that model() returned"
     fun used() = "This proof for test.write was already used to run a unit of work. One proof runs one unit of work: " +
         "get a new proof for another run"
-    fun notFirst() = "The proof for test.write was not wrapped with proven(...) in the first attempt of this run. " +
-        "Wrap the same proofs in every attempt. In a spec, run a retry with " +
-        "`{ ctx -> MyUow(ctx, ...) }.retry(principal) { params }`"
+    fun sameAttempt() = "This proof for test.write already runs a unit of work in this attempt. One proof runs one " +
+        "unit of work: get a proof for each"
     fun storedDept(employees: List<Employee>) =
         DeptAggregate(home.id(), "Stored", randomEmployeeId(), 1, BUBALEH, employees, persistentState(V1, null))
     fun stubbedChild(name: String, vararg claims: Model<*, *>) = { ctx: ExecutionContext ->
@@ -184,23 +183,22 @@ class GuardedUnitOfWorkSpec : FunSpec({
         proof.checkedAgain shouldBe listOf()
     }
 
-    test("one proof runs one unit of work: a second first attempt with it is refused, a retry is not") {
+    test("one proof runs one unit of work: a second wrap in an attempt is refused, a retry's is not") {
         val proof = proof(employee)
         first.moving(proof)
-        retry.moving(proof)
         shouldThrow<IllegalStateException> { first.moving(proof) }
-            .message shouldBe used()
+            .message shouldBe sameAttempt()
+        retry.moving(proof)
+        shouldThrow<IllegalStateException> { retry.moving(proof) }
+            .message shouldBe sameAttempt()
     }
 
-    test("a retry accepts only a proof the first attempt of the same run used") {
-        val unspent = proof(employee)
-        shouldThrow<IllegalStateException> { retry.moving(unspent) }
-            .message shouldBe notFirst()
+    test("a retry accepts a proof no attempt of its run wrapped, and refuses one another run used") {
+        retry.moving(proof(employee))
         val spent = proof(employee)
         initial(TestPrincipal).moving(spent)
         shouldThrow<IllegalStateException> { retry.moving(spent) }
-            .message shouldBe notFirst()
-        first.moving(unspent)
+            .message shouldBe used()
     }
 
     test("refuses to wrap a proof issued for another principal, and leaves it unused") {
@@ -249,7 +247,7 @@ class GuardedUnitOfWorkSpec : FunSpec({
             .message shouldBe unwritten("MoveEmployeeUow", listOf(employee.id().stringValue()))
     }
 
-    test("notChanged on a proven model registers a version check and no write") {
+    test("notChanged on a proven model registers the read and no write") {
         val params = first.run { Params(moving(proof(employee)), "holds", holds = true) }
         uow().tryPerform(TestPrincipal, params).modelChangesToPersist.single() shouldBe NoopModel(employee)
     }
@@ -766,7 +764,7 @@ class GuardedUnitOfWorkSpec : FunSpec({
         }.message shouldBe refusedWrite("Block", "RenameDepartmentUow", home.id().stringValue())
     }
 
-    test("refuses a Proven in a block that runs in another run, or in another attempt of its run") {
+    test("refuses a Proven in a block that runs in another run, in another attempt, or for another unit") {
         val params = first.run { Params(moving(proof(employee)), "moves") }
         shouldThrow<IllegalStateException> {
             uow(context = noAttempt.forAttempt(initial(TestPrincipal))).tryPerform(TestPrincipal, params)
@@ -778,7 +776,9 @@ class GuardedUnitOfWorkSpec : FunSpec({
             val sameRun = (first as InstantiationContext.External).run
             val again = noAttempt.forAttempt(InstantiationContext.External(0, TestPrincipal, sameRun))
             uow(context = again).tryPerform(TestPrincipal, params)
-        }.message shouldBe boundElsewhere(employee.id().stringValue())
+        }.message shouldBe "MoveEmployeeUow cannot read the Proven for ${employee.id().stringValue()}: its params " +
+            "were built for another unit of this chain. Build the Proven fields of each unit in the params lambda " +
+            "of its own then or thenEach"
         uow().tryPerform(TestPrincipal, params).result.departmentId shouldBe away.id()
     }
 

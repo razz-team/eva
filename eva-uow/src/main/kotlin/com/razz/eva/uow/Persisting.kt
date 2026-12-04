@@ -1,6 +1,9 @@
 package com.razz.eva.uow
 
+import com.razz.eva.IdempotencyKey
 import com.razz.eva.domain.Model
+import com.razz.eva.domain.ModelEvent
+import com.razz.eva.domain.ModelId
 import com.razz.eva.domain.Principal
 import com.razz.eva.events.EventPublisher
 import com.razz.eva.events.UowEvent
@@ -22,7 +25,6 @@ import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
 import java.time.Instant
-import java.util.UUID.randomUUID
 
 class Persisting(
     private val transactionManager: TransactionManager<*>,
@@ -61,27 +63,52 @@ class Persisting(
         persistOrder: PersistOrder,
         connectionMode: ConnectionMode,
     ): Pair<UowEvent, List<Model<*, *>>> {
-        val (uowEvent, flushed) = inTransaction(now, persistOrder, connectionMode) { persisting, startedAt ->
-            // taken before the sort: events keep registration order whatever order the rows are written in
-            val events = modelChanges.flatMap(ModelChange::modelEvents)
+        // taken before the sort: events keep registration order whatever order the rows are written in
+        val row = PersistedRow(UowEvent.Id.random(), uowName, params, modelChanges.flatMap(ModelChange::modelEvents))
+        val (uowEvents, flushed) = persist(
+            rows = listOf(row),
+            principal = principal,
+            modelChanges = modelChanges,
+            entityChanges = entityChanges,
+            now = now,
+            persistOrder = persistOrder,
+            connectionMode = connectionMode,
+        )
+        return uowEvents.single() to flushed
+    }
+
+    /**
+     * Persists [modelChanges] and [entityChanges] in one transaction, with one `uow_events` row for each of [rows],
+     * inserted in their order after the models. Returns the rows' events in the same order.
+     */
+    internal suspend fun persist(
+        rows: List<PersistedRow<*>>,
+        principal: Principal<*>,
+        modelChanges: List<ModelChange>,
+        entityChanges: Collection<EntityChange>,
+        now: Instant,
+        persistOrder: PersistOrder,
+        connectionMode: ConnectionMode,
+    ): Pair<List<UowEvent>, List<Model<*, *>>> =
+        inTransaction(now, persistOrder, connectionMode) { persisting, startedAt ->
             modelChanges.inWriteOrder(persistOrder).forEach { change ->
                 change.persist(persisting)
             }
             entityChanges.forEach { change ->
                 change.persist(persisting)
             }
-            UowEvent(
-                id = UowEvent.Id(randomUUID()),
-                uowName = UowName(uowName),
-                principal = principal,
-                modelEvents = events.map { ModelEventId.random() to it },
-                idempotencyKey = params.idempotencyKey,
-                params = paramsSerializer.serialize(params),
-                occurredAt = startedAt,
-            )
+            rows.map { row ->
+                UowEvent(
+                    id = row.id,
+                    uowName = UowName(row.uowName),
+                    principal = principal,
+                    modelEvents = row.modelEvents.map { ModelEventId.random() to it },
+                    idempotencyKey = row.idempotencyKey,
+                    params = row.serialized(paramsSerializer),
+                    occurredAt = startedAt,
+                )
+            }
         }
-        return uowEvent to flushed
-    }
 
     internal suspend fun publish(uowEvent: UowEvent) {
         eventPublisher.publish(uowEvent)
@@ -101,8 +128,8 @@ class Persisting(
         now: Instant,
         persistOrder: PersistOrder,
         connectionMode: ConnectionMode,
-        block: (PersistingAccumulator, Instant) -> UowEvent,
-    ): Pair<UowEvent, List<Model<*, *>>> {
+        block: (PersistingAccumulator, Instant) -> List<UowEvent>,
+    ): Pair<List<UowEvent>, List<Model<*, *>>> {
         val persistingMode = when (persistOrder) {
             PersistOrder.Registration -> SEQUENTIAL_FIFO
             is PersistOrder.Custom -> SEQUENTIAL_FIFO
@@ -113,16 +140,16 @@ class Persisting(
             }
         }
         val persisting = newPersistingAccumulator(persistOrder, modelRepos, entityRepos)
-        val uowEvent = block(persisting, now)
+        val uowEvents = block(persisting, now)
         val flushed = transactionManager.inTransaction(connectionMode) { _ ->
-            flush(persisting, uowEvent, transactionalContext(now), persistingMode)
+            flush(persisting, uowEvents, transactionalContext(now), persistingMode)
         }
-        return uowEvent to flushed
+        return uowEvents to flushed
     }
 
     private suspend fun flush(
         accumulator: PersistingAccumulator,
-        uowEvent: UowEvent,
+        uowEvents: List<UowEvent>,
         context: TransactionalContext,
         mode: PersistingMode,
     ): List<Model<*, *>> = when (mode) {
@@ -130,15 +157,31 @@ class Persisting(
             val flushed = accumulator.accumulated().map { operation ->
                 async { operation(context) }
             }
-            launch { eventRepository.add(uowEvent) }
+            // one coroutine for all the rows, so they are inserted in their order
+            launch { uowEvents.forEach { eventRepository.add(it) } }
             flushed.awaitAll().flatten()
         }
         SEQUENTIAL_FIFO -> {
             val flushed = accumulator.accumulated().map { operation ->
                 operation(context)
             }
-            eventRepository.add(uowEvent)
+            uowEvents.forEach { eventRepository.add(it) }
             flushed.flatten()
         }
     }
+}
+
+/**
+ * One `uow_events` row: the id it is written under, chosen before the write so a violation of its unique index can be
+ * told apart from another row's, the unit of work's name and params, and the model events it carries.
+ */
+internal class PersistedRow<PARAMS : UowParams<PARAMS>>(
+    val id: UowEvent.Id,
+    val uowName: String,
+    private val params: PARAMS,
+    val modelEvents: List<ModelEvent<out ModelId<out Comparable<*>>>>,
+) {
+    val idempotencyKey: IdempotencyKey? = params.idempotencyKey
+
+    fun serialized(serializer: ParamsSerializer): String = serializer.serialize(params)
 }

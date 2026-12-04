@@ -55,6 +55,10 @@ class UnitOfWorkSpec : UowBehaviorSpec({
                             override fun <ID : ModelId<out Comparable<*>>, M : Model<ID, *>> update(model: M) {
                                 TODO("Not used")
                             }
+
+                            override fun <ID : ModelId<out Comparable<*>>, M : Model<ID, *>> touch(model: M) {
+                                TODO("Not used")
+                            }
                         })
                     }
                 }

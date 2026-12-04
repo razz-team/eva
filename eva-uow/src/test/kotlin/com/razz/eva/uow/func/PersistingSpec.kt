@@ -71,6 +71,7 @@ import com.razz.eva.uow.UpdateModel
 import com.razz.eva.uow.SpyCreatableEntityRepo
 import com.razz.eva.uow.SpyKeyDeletableEntityRepo
 import com.razz.eva.uow.SpyModelRepo
+import com.razz.eva.uow.ExecutionStep.ModelTouched
 import com.razz.eva.uow.TestPrincipal
 import com.razz.eva.uow.params.kotlinx.KotlinxParamsSerializer
 import com.razz.eva.uow.params.kotlinx.UowParams
@@ -143,6 +144,11 @@ private class SuspendingRepo(
         context: TransactionalContext,
         models: List<ME>,
     ): List<ME> = writing(models.first()::class.simpleName.orEmpty(), models)
+
+    override suspend fun <ME : Model<ModelId<Comparable<Any>>, *>> touch(
+        context: TransactionalContext,
+        model: ME,
+    ): ME = writing("touch ${model::class.simpleName.orEmpty()}", model)
 }
 
 class PersistingSpec : BehaviorSpec({
@@ -663,6 +669,46 @@ class PersistingSpec : BehaviorSpec({
         val key1 = Tag.Key(keySubjectId, "env")
         val key2 = Tag.Key(keySubjectId, "priority")
         val key3 = Tag.Key(keySubjectId, "deprecated")
+
+        listOf(PersistOrder.Registration, PersistOrder.Unspecified).forEach { persistOrder ->
+            history.clear()
+            When("Principal persists a touch beside an update in order $persistOrder") {
+                val kept = Department.OrphanedDepartment(
+                    randomDepartmentId(), "kept", 1, BUBALEH, persistentState(V1, null),
+                )
+                persisting.persist(
+                    uowName = "Touch",
+                    params = params,
+                    principal = TestPrincipal,
+                    modelChanges = ChangesAccumulator().apply {
+                        touching(kept)
+                        updating(boss1)
+                    }.withResult(Unit, null, PersistOrder.Registration).modelChangesToPersist,
+                    entityChanges = listOf(),
+                    now = clock.instant(),
+                    persistOrder = persistOrder,
+                    connectionMode = REQUIRE_NEW,
+                )
+
+                Then("The touch is one write of its own, in the transaction") {
+                    val writes = history.drop(1).dropLast(2)
+                    val touch = ModelTouched(transactionalContext(now), kept)
+                    when (persistOrder) {
+                        PersistOrder.Registration -> writes shouldBe listOf(
+                            touch,
+                            ModelUpdated(transactionalContext(now), boss1),
+                        )
+                        PersistOrder.Unspecified -> writes shouldBe listOf(
+                            ModelsUpdated(transactionalContext(now), listOf(boss1)),
+                            touch,
+                        )
+                        is PersistOrder.Custom -> error("not run")
+                    }
+                    history.first() shouldBe TransactionStarted(REQUIRE_NEW)
+                    history.last() shouldBe TransactionFinished(REQUIRE_NEW)
+                }
+            }
+        }
 
         history.clear()
         When("Principal persists single key deletion with no promised write order") {

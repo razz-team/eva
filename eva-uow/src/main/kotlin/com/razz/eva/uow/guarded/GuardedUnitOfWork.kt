@@ -15,12 +15,14 @@ import kotlin.reflect.KClass
  * models are guarded ([Guarding]) and issues the proofs; [PF] is its proof type and [P] the principal it runs under.
  * Declare each guarded model the unit of work writes as a [Proven] field of [PARAMS]. Write the body as in every unit
  * of work: `override suspend fun tryPerform(principal, params) = changes { ... }`. In that `changes` block
- * `params.x.model()` returns the model, and the block must call `update` or `notChanged` on it, so the write fails if
- * the stored model changed after the proof was issued. A block registers at least one change: one that registers none,
- * for example over an empty `List<Proven>`, fails with "No changes to persist". Build the unit of work with the
- * [ExecutionContext] its factory receives: that context carries the attempt, and the block reads only the [Proven]
- * fields of params built in that attempt. A guarded unit of work never runs as a child: it implements
- * [NotComposableUow], so passing it to `execute` inside a block does not compile.
+ * `params.x.model()` returns the model, and the block must call `update`, `touch` or `notChanged` on it. `update` and
+ * `touch` make the write fail if the stored model changed after the proof was issued; `notChanged` records the read and
+ * checks no stored version, so use `touch` for a model the decision depends on. A block registers at least one change:
+ * one that registers none, for example over an empty `List<Proven>`, fails with "No changes to persist". Build the unit
+ * of work with the [ExecutionContext] its factory receives: that context carries the attempt, and the block reads only
+ * the [Proven] fields of params built in that attempt. A guarded unit of work never runs as a child: it implements
+ * [NotComposableUow], so passing it to `execute` inside a block does not compile. It can be a step of
+ * `UnitOfWorkExecutor.compose`, a chain of guarded units of work written in one transaction.
  */
 abstract class GuardedUnitOfWork<P, PF, PARAMS, RESULT>(
     private val executionContext: ExecutionContext,
@@ -58,7 +60,8 @@ abstract class GuardedUnitOfWork<P, PF, PARAMS, RESULT>(
         onFailure(FailedAttempt(label()), params, ex)
 
     /**
-     * Called as [BaseUnitOfWork.onFailure] is, when the write failed and no retry is left. `attempt[params.x]`
+     * Called as [BaseUnitOfWork.onFailure] is, when the write failed and no retry is left. In a chain it is called only
+     * when this unit owns the failure ([Composed.execute]), and under the primary connection flag. `attempt[params.x]`
      * returns the model the failed attempt read from that field. The default rethrows [ex].
      */
     open suspend fun onFailure(attempt: FailedAttempt, params: PARAMS, ex: PersistenceException): RESULT = throw ex
@@ -76,5 +79,8 @@ abstract class GuardedUnitOfWork<P, PF, PARAMS, RESULT>(
         }
     }
 
-    private fun label() = name().ifEmpty { "A guarded unit of work" }
+    /** The guarded model types, for a chain: its units share one [Guarding], which picks what each step locks. */
+    internal fun guarding(): Guarding = guarding
+
+    internal fun label() = name().ifEmpty { "A guarded unit of work" }
 }

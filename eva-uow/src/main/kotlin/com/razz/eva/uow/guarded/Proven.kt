@@ -1,6 +1,7 @@
 package com.razz.eva.uow.guarded
 
 import com.razz.eva.domain.Model
+import com.razz.eva.domain.ModelId
 import com.razz.eva.uow.InstantiationContext
 import kotlinx.serialization.KSerializer
 import kotlinx.serialization.Serializable
@@ -47,7 +48,19 @@ class Proven<out PF : Proof<*, *>, M : Model<*, *>> private constructor(
     /** Returns true if [attempt] is the attempt whose params lambda created this Proven. */
     internal fun belongsTo(attempt: InstantiationContext?): Boolean = attempt === context
 
+    /** Returns true if [attempt] is another unit's context in the attempt of the run that created this Proven. */
+    internal fun builtForAnotherUnit(attempt: InstantiationContext): Boolean {
+        val own = context
+        return own is InstantiationContext.External && attempt is InstantiationContext.External &&
+            own.run === attempt.run && own.attempt == attempt.attempt
+    }
+
     val targetId: String = target.id().stringValue()
+
+    // a function, so a params serializer that writes bean properties leaves it out of the audit row
+    private val targetModel: ModelId<out Comparable<*>> = target.id()
+
+    internal fun targetModelId(): ModelId<out Comparable<*>> = targetModel
 
     companion object {
 
@@ -56,8 +69,9 @@ class Proven<out PF : Proof<*, *>, M : Model<*, *>> private constructor(
          * `UnitOfWorkExecutor.execute`, once per proof. [reload] loads the proof's target again as it is stored; eva
          * calls it on a retry only, then asks the proof with `checkAgain`. Throws if the proof was issued for another
          * principal than the one the unit of work runs under; if the proof's target is new or has unsaved changes; if
-         * the proof already ran another unit of work (a retry of the same run may wrap it again); or if it is called
-         * in the params of a child run with `execute` inside a block.
+         * the proof already ran a unit of work of another run, or already runs one in this attempt (a later attempt of
+         * the same run may wrap it again); or if it is called in the params of a child run with `execute` inside a
+         * block.
          */
         fun <PF, L, M> InstantiationContext.proven(
             proof: PF,
@@ -78,15 +92,7 @@ class Proven<out PF : Proof<*, *>, M : Model<*, *>> private constructor(
                 "The proof for $action is on ${target.id().stringValue()}, which is new or has " +
                     "unsaved changes. Get the proof on the model as it was loaded"
             }
-            if (attempt == 0) {
-                proof.markUsedBy(run, action)
-            } else {
-                check(proof.isUsedBy(run)) {
-                    "The proof for $action was not wrapped with proven(...) in the first attempt " +
-                        "of this run. Wrap the same proofs in every attempt. In a spec, run a retry with " +
-                        "`{ ctx -> MyUow(ctx, ...) }.retry(principal) { params }`"
-                }
-            }
+            proof.wrapIn(run, attempt, action)
             return Proven(action, target, { allowedReload(proof, action, target, reload) }, this)
         }
 

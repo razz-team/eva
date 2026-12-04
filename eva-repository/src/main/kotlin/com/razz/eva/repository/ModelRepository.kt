@@ -30,4 +30,11 @@ interface ModelRepository<MID : ModelId<out Comparable<*>>, M : Model<MID, *>> {
     suspend fun <ME : M> update(context: TransactionalContext, model: ME): ME
 
     suspend fun <ME : M> update(context: TransactionalContext, models: List<ME>): List<ME>
+
+    /**
+     * Moves the stored version of [model] on by one and writes nothing else, so the write fails with a stale record
+     * when the stored version is no longer [model]'s. [model] must be stored, with no unsaved changes. Returns the
+     * model as stored after the write. Meant to be used only by [com.razz.eva.uow.ModelPersisting#touch].
+     */
+    suspend fun <ME : M> touch(context: TransactionalContext, model: ME): ME
 }

@@ -77,6 +77,13 @@ abstract class JooqAggregateRepository<ID, MID, A, AE, R>(
         }
     }
 
+    // Owned rows are not touched.
+    override suspend fun <ME : A> touch(context: TransactionalContext, model: ME): ME {
+        val record = touchRecord(model)
+        @Suppress("UNCHECKED_CAST")
+        return fromRecord(record, persistentState(record), model.ownedModels()) as ME
+    }
+
     override suspend fun find(id: MID): A? {
         val record = atMostOneRecord(dslContext.selectFrom(table).where(tableId.eq(dbId(id)))) ?: return null
         return gather(listOf(record)).single()

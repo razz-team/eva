@@ -18,6 +18,7 @@ class ModelChangeSpec : BehaviorSpec({
     val persisting = object : ModelPersisting {
         override fun <ID : ModelId<out Comparable<*>>, M : Model<ID, *>> add(model: M) = Unit
         override fun <ID : ModelId<out Comparable<*>>, M : Model<ID, *>> update(model: M) = Unit
+        override fun <ID : ModelId<out Comparable<*>>, M : Model<ID, *>> touch(model: M) = Unit
     }
 
     Given("Model in DirtyState") {

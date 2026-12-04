@@ -26,6 +26,11 @@ sealed class ExecutionStep {
         val model: M,
     ) : ExecutionStep()
 
+    data class ModelTouched<ID : ModelId<out Comparable<*>>, M : Model<ID, *>>(
+        val context: TransactionalContext,
+        val model: M,
+    ) : ExecutionStep()
+
     data class ModelsAdded<ID : ModelId<out Comparable<*>>, M : Model<ID, *>>(
         val context: TransactionalContext,
         val models: List<M>,
