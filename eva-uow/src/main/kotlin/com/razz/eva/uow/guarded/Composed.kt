@@ -25,26 +25,35 @@ class Composed<P : Principal<*>, R> internal constructor(
     // A chain of one then: it runs as execute runs its unit
     internal val isOneUnit: Boolean = steps.size == 1
 
-    /** Adds the unit [uowFactory] builds as the next step, as [Composing.then] adds the first. */
+    /**
+     * Adds the unit [uowFactory] builds as the next step, as [Composing.then] adds the first. [params] gets the results
+     * of the steps before, nested as [R] is: in each attempt, the results their blocks returned, not yet written, and
+     * for a unit whose row was already stored, the result its `onFailure` returned. Use them for values such as ids;
+     * a model in them that has unsaved changes cannot be wrapped with `proven(...)`.
+     */
+    @Suppress("UNCHECKED_CAST")
     fun <PARAMS, RESULT, UOW> then(
         uowFactory: (ExecutionContext) -> UOW,
-        params: suspend InstantiationContext.() -> PARAMS,
+        params: suspend InstantiationContext.(R) -> PARAMS,
     ): Composed<P, Pair<R, RESULT>>
         where PARAMS : UowParams<PARAMS>, RESULT : Any, UOW : GuardedUnitOfWork<P, *, PARAMS, RESULT> =
-        Composed(executor, principal, retry, name, steps + ChainStep.One(ChainUnit(uowFactory, params)))
+        Composed(executor, principal, retry, name, steps + ChainStep.One(ChainUnit(uowFactory) { params(it as R) }))
 
     /**
-     * Adds one step that runs the unit [uowFactory] builds once for each item [items] lists. [items] runs in each
-     * attempt, under the primary-read flag, after the earlier steps' blocks, so a retry lists again. No item runs no
-     * unit, and the step's result is an empty list.
+     * Adds one step that runs the unit [uowFactory] builds once for each item [items] lists. [items] gets the results
+     * of the steps before, as [then]'s params lambda does, and runs in each attempt, under the primary-read flag, after
+     * the earlier steps' blocks, so a retry lists again. List the items in a stable order, for example sorted by id:
+     * the rows of keyed units take the unique index's locks in that order, and two chains that take them in different
+     * orders can deadlock. No item runs no unit, and the step's result is an empty list.
      */
+    @Suppress("UNCHECKED_CAST")
     fun <ITEM, PARAMS, RESULT, UOW> thenEach(
-        items: suspend () -> List<ITEM>,
+        items: suspend (R) -> List<ITEM>,
         uowFactory: (ExecutionContext) -> UOW,
         params: suspend InstantiationContext.(ITEM) -> PARAMS,
     ): Composed<P, Pair<R, List<RESULT>>>
         where PARAMS : UowParams<PARAMS>, RESULT : Any, UOW : GuardedUnitOfWork<P, *, PARAMS, RESULT> =
-        Composed(executor, principal, retry, name, steps + ChainStep.Each(items, uowFactory, params))
+        Composed(executor, principal, retry, name, steps + ChainStep.Each({ items(it as R) }, uowFactory, params))
 
     /**
      * Runs the chain and returns the steps' results, roundtripped over the written models. A retry runs every step
@@ -54,8 +63,12 @@ class Composed<P : Principal<*>, R> internal constructor(
 
     // The steps' results nested left to right in pairs, a thenEach step's as the list of its units' results.
     @Suppress("UNCHECKED_CAST")
-    internal fun results(perStep: List<List<Any?>>): R {
+    internal fun results(perStep: List<List<Any?>>): R = nested(perStep) as R
+
+    // The results of the first steps, as many as [perStep] holds, nested as the params lambda of the next step gets
+    // them; null before the first step.
+    internal fun nested(perStep: List<List<Any?>>): Any? {
         val results = steps.zip(perStep) { step, units -> step.result(units) }
-        return results.drop(1).fold(results.first()) { earlier: Any?, next -> earlier to next } as R
+        return results.drop(1).fold(results.firstOrNull()) { earlier: Any?, next -> earlier to next }
     }
 }

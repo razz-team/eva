@@ -288,32 +288,36 @@ class UnitOfWorkExecutor(
         var last: Changes<*>? = null
         var guarding: Guarding? = null
         val keys = ChainKeys()
-        for (step in chain.steps) steps += step.units().map { unit ->
-            val context = InstantiationContext.External(attempt, chain.principal, run)
-            // a later unit starts from the earlier units' changes, the guarded models they changed locked
-            val handOff = last?.let { earlier ->
-                checkNotNull(earlier.accumulator).handOff(locksOf(earlier, checkNotNull(guarding)))
-            }
-            val executionContext = ExecutionContext(Clocks.fixedUTC(now), openTelemetry, handOff, context)
-            val prepared = unit.prepare(executionContext, context) { uow ->
-                if (last == null) named(uow.name())
-                checkBuiltFor(uow, context)
-                guarding = chainGuarding(uow, guarding)
-                checkChainConfiguration(uow)
-            }
-            prepared.idempotencyKey?.let { keys.admit(prepared.uow, it) }
-            val unitName = prepared.uow.name()
-            val rowId = UowEvent.Id.random()
-            val changes = instrumentedPerform(unitName) { acquisitions ->
-                withContext(PrimaryConnectionRequiredFlag + acquisitions + uowSpan.asContextElement()) {
-                    performingSpan(unitName)
-                        .apply { if (!chain.isOneUnit) setAttribute(UOW_ID, rowId.toString()) }
-                        .use { prepared.perform(chain.principal) }
+        for (step in chain.steps) {
+            // what the steps before returned: their params lambdas get it, as values to decide on
+            val earlier = chain.nested(steps.map { units -> units.map { it.changes.result } })
+            steps += step.units(earlier).map { unit ->
+                val context = InstantiationContext.External(attempt, chain.principal, run)
+                // a later unit starts from the earlier units' changes, the guarded models they changed locked
+                val handOff = last?.let { before ->
+                    checkNotNull(before.accumulator).handOff(locksOf(before, checkNotNull(guarding)))
                 }
+                val executionContext = ExecutionContext(Clocks.fixedUTC(now), openTelemetry, handOff, context)
+                val prepared = unit.prepare(executionContext, context, earlier) { uow ->
+                    if (last == null) named(uow.name())
+                    checkBuiltFor(uow, context)
+                    guarding = chainGuarding(uow, guarding)
+                    checkChainConfiguration(uow)
+                }
+                prepared.idempotencyKey?.let { keys.admit(prepared.uow, it) }
+                val unitName = prepared.uow.name()
+                val rowId = UowEvent.Id.random()
+                val changes = instrumentedPerform(unitName) { acquisitions ->
+                    withContext(PrimaryConnectionRequiredFlag + acquisitions + uowSpan.asContextElement()) {
+                        performingSpan(unitName)
+                            .apply { if (!chain.isOneUnit) setAttribute(UOW_ID, rowId.toString()) }
+                            .use { prepared.perform(chain.principal) }
+                    }
+                }
+                checkOutcome(prepared.uow, changes, unitName)
+                last = changes
+                Ran(prepared, rowId, changes)
             }
-            checkOutcome(prepared.uow, changes, unitName)
-            last = changes
-            Ran(prepared, rowId, changes)
         }
         return steps
     }

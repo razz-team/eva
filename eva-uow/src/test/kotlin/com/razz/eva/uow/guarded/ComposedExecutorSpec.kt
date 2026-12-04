@@ -356,6 +356,46 @@ class ComposedExecutorSpec : FunSpec({
         }
     }
 
+    context("the results of earlier steps") {
+        test("later params and items lambdas get them as the blocks of that attempt returned them") {
+            val x = employee(department = home.id())
+            val y = employee(department = home.id())
+            val z = employee(department = home.id())
+            var attempts = 0
+            val seen = mutableListOf<Any?>()
+            coEvery { employees.update(any(), any<Employee>()) } throws stale(x) andThenAnswer { secondArg() }
+            uowx.compose(TestPrincipal, retrying)
+                .then(unit("Counts") { p ->
+                    attempts += 1
+                    update(checkNotNull(p.employee).model()) { changeDepartment(away) }
+                    "attempt $attempts"
+                }) { proving(x) }
+                .then(unit("Sees") { p -> notChanged(checkNotNull(p.employee).model()); "seen" }) { earlier ->
+                    seen += earlier
+                    proving(y)
+                }
+                .thenEach({ earlier -> seen += earlier; listOf(z) }, moves("Each")) { e -> proving(e) }
+                .execute()
+            seen shouldBe listOf("attempt 1", "attempt 1" to "seen", "attempt 2", "attempt 2" to "seen")
+        }
+
+        test("a model in them is the instance the block returned, not the one the write returns") {
+            val x = employee(department = home.id())
+            val y = employee(department = home.id())
+            val written = employee(id = x.id(), department = away.id())
+            coEvery { employees.update(any(), match<Employee> { it.id() == x.id() }) } returns written
+            var seen: Any? = null
+            val (moved, _) = uowx.compose(TestPrincipal, null)
+                .then(moves("Moves")) { proving(x) }
+                .then(moves("Next")) { earlier -> seen = earlier; proving(y) }
+                .execute()
+            moved shouldBeSameInstanceAs written
+            (seen as Employee).id() shouldBe x.id()
+            (seen as Employee).departmentId shouldBe away.id()
+            (seen === written) shouldBe false
+        }
+    }
+
     context("proofs") {
         test("a Proven an earlier step built is refused by the later step, and nothing is written") {
             val x = employee(department = home.id())

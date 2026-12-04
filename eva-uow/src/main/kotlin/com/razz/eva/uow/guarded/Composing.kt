@@ -25,5 +25,5 @@ class Composing<P : Principal<*>> internal constructor(
         params: suspend InstantiationContext.() -> PARAMS,
     ): Composed<P, RESULT>
         where PARAMS : UowParams<PARAMS>, RESULT : Any, UOW : GuardedUnitOfWork<P, *, PARAMS, RESULT> =
-        Composed(executor, principal, retry, name, listOf(ChainStep.One(ChainUnit(uowFactory, params))))
+        Composed(executor, principal, retry, name, listOf(ChainStep.One(ChainUnit(uowFactory) { params() })))
 }

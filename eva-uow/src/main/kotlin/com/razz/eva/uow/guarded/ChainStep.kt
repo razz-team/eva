@@ -16,19 +16,19 @@ import kotlinx.coroutines.withContext
 /** One step of a chain: one unit ([then]), or one unit per item ([thenEach]). */
 internal sealed interface ChainStep<P : Principal<*>> {
 
-    /** The units this step runs in this attempt. */
-    suspend fun units(): List<ChainUnit<P, *, *, *>>
+    /** The units this step runs in this attempt, given the results of the steps before it ([earlier]). */
+    suspend fun units(earlier: Any?): List<ChainUnit<P, *, *, *>>
 
     /** The step's result, from the results of the units [units] listed, in order. */
     fun result(results: List<Any?>): Any?
 
     class One<P : Principal<*>>(private val unit: ChainUnit<P, *, *, *>) : ChainStep<P> {
-        override suspend fun units(): List<ChainUnit<P, *, *, *>> = listOf(unit)
+        override suspend fun units(earlier: Any?): List<ChainUnit<P, *, *, *>> = listOf(unit)
         override fun result(results: List<Any?>): Any? = results.single()
     }
 
     class Each<P, ITEM, PARAMS, RESULT, UOW>(
-        private val items: suspend () -> List<ITEM>,
+        private val items: suspend (Any?) -> List<ITEM>,
         private val uowFactory: (ExecutionContext) -> UOW,
         private val params: suspend InstantiationContext.(ITEM) -> PARAMS,
     ) : ChainStep<P>
@@ -36,9 +36,10 @@ internal sealed interface ChainStep<P : Principal<*>> {
               PARAMS : UowParams<PARAMS>,
               RESULT : Any,
               UOW : GuardedUnitOfWork<P, *, PARAMS, RESULT> {
-        override suspend fun units(): List<ChainUnit<P, *, *, *>> = withContext(PrimaryConnectionRequiredFlag) {
-            items()
-        }.map { item -> ChainUnit(uowFactory) { params(item) } }
+        override suspend fun units(earlier: Any?): List<ChainUnit<P, *, *, *>> =
+            withContext(PrimaryConnectionRequiredFlag) {
+                items(earlier)
+            }.map { item -> ChainUnit(uowFactory) { params(item) } }
         override fun result(results: List<Any?>): Any? = results
     }
 }
@@ -46,18 +47,22 @@ internal sealed interface ChainStep<P : Principal<*>> {
 /** One unit of a chain step, with the params lambda that builds its params in each attempt. */
 internal class ChainUnit<P, PARAMS, RESULT, UOW>(
     private val uowFactory: (ExecutionContext) -> UOW,
-    private val params: suspend InstantiationContext.() -> PARAMS,
+    private val params: suspend InstantiationContext.(Any?) -> PARAMS,
 ) where P : Principal<*>, PARAMS : UowParams<PARAMS>, RESULT : Any, UOW : GuardedUnitOfWork<P, *, PARAMS, RESULT> {
 
-    /** Builds the unit with [context], has [admit] check it, and builds its params under the primary-read flag. */
+    /**
+     * Builds the unit with [context], has [admit] check it, and builds its params under the primary-read flag, given
+     * the results of the steps before it ([earlier]).
+     */
     suspend fun prepare(
         context: ExecutionContext,
         attempt: InstantiationContext,
+        earlier: Any?,
         admit: (GuardedUnitOfWork<P, *, *, *>) -> Unit,
     ): Prepared<P> {
         val uow = uowFactory(context)
         admit(uow)
-        val built = withContext(PrimaryConnectionRequiredFlag) { attempt.params() }
+        val built = withContext(PrimaryConnectionRequiredFlag) { attempt.params(earlier) }
         return Prepared(
             uow = uow,
             idempotencyKey = built.idempotencyKey,
