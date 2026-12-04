@@ -3,6 +3,7 @@ package com.razz.eva.uow.guarded
 import com.razz.eva.domain.Department
 import com.razz.eva.domain.Department.OrphanedDepartment
 import com.razz.eva.domain.Department.OwnedDepartment
+import com.razz.eva.domain.DepartmentEvent.OrphanedDepartmentCreated
 import com.razz.eva.domain.DepartmentId
 import com.razz.eva.domain.DepartmentId.Companion.randomDepartmentId
 import com.razz.eva.domain.DeptAggregate
@@ -11,6 +12,7 @@ import com.razz.eva.domain.EmployeeEvent.DepartmentChanged
 import com.razz.eva.domain.EmployeeId
 import com.razz.eva.domain.EmployeeId.Companion.randomEmployeeId
 import com.razz.eva.domain.Model
+import com.razz.eva.domain.ModelState.NewState.Companion.newState
 import com.razz.eva.domain.ModelState.PersistentState.Companion.persistentState
 import com.razz.eva.domain.Ration.BUBALEH
 import com.razz.eva.domain.Version.Companion.V1
@@ -612,6 +614,23 @@ class ComposedExecutorSpec : FunSpec({
             oneAdds shouldBe listOf("AddsSecond")
             answer shouldBe "AddsSecond"
             events.map { it.uowName.toString() } shouldBe listOf("Renames")
+            events.clear()
+            coEvery { departments.add(any(), any<List<Department<*>>>()) } answers { secondArg() }
+            coEvery {
+                departments.add(any(), match<List<Department<*>>> { batch -> batch.any { it.id() == second.id() } })
+            } throws modelTaken(second)
+            val orphanId = randomDepartmentId()
+            val orphan = OrphanedDepartment(
+                orphanId, "Orphan", 1, BUBALEH, newState(OrphanedDepartmentCreated(orphanId, "Orphan", 1, BUBALEH)),
+            )
+            val otherClass = mutableListOf<String>()
+            val (_, owned) = uowx.compose(TestPrincipal, null)
+                .then(adds("AddsOrphan", orphan, otherClass)) { StepParams(null) }
+                .then(adds("AddsSecond", second, otherClass)) { StepParams(null) }
+                .execute()
+            otherClass shouldBe listOf("AddsSecond")
+            owned shouldBe "AddsSecond"
+            events.map { it.uowName.toString() } shouldBe listOf("AddsOrphan")
         }
 
         test("a failure no unit owns is rethrown, and no onFailure runs") {
