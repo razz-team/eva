@@ -45,8 +45,9 @@ import com.razz.eva.uow.guarded.checkChainConfiguration
 import com.razz.eva.uow.guarded.checkChainResult
 import com.razz.eva.uow.guarded.checkSameGuarding
 import com.razz.eva.uow.guarded.checkVersions
+import com.razz.eva.uow.guarded.tell
 import com.razz.eva.uow.guarded.locksOf
-import com.razz.eva.uow.guarded.ownerOf
+import com.razz.eva.uow.guarded.askedFor
 import io.opentelemetry.api.OpenTelemetry
 import io.opentelemetry.api.common.AttributeKey
 import io.opentelemetry.api.common.Attributes
@@ -261,20 +262,11 @@ class UnitOfWorkExecutor(
             }
         } catch (ex: Exception) {
             uowSpan.recordException(ex)
-            if (failed != null) tellFailed(failed, started.toList(), ex)
+            failed?.tell(started.toList(), ex)
             throw ex
         } finally {
             timer.record(System.nanoTime() - startTime, Attributes.of(AttributeKey.stringKey("uow.name"), name))
             uowSpan.end()
-        }
-    }
-
-    // A listener's failure never replaces the chain's: it goes on [ex] as suppressed.
-    private suspend fun tellFailed(failed: ChainFailed, units: List<RanUnit>, ex: Exception) {
-        try {
-            failed.ran(units, ex)
-        } catch (listener: Exception) {
-            if (listener !== ex) ex.addSuppressed(listener)
         }
     }
 
@@ -346,15 +338,7 @@ class UnitOfWorkExecutor(
             logger.warn(ex) { "Retrying chain: $name. Attempt: ${currentAttempt + 1}" }
             return ChainFailure.Again(retried = true)
         }
-        val asked = when {
-            chain.allOrNothing -> null
-            // a one-unit chain's unit answers every failure, as execute's does
-            chain.isOneUnit -> write.ran.single()
-            else -> ownerOf(ex, write)?.takeIf { owner ->
-                // each unit is dropped once, and a run drops no more units than the failed attempt listed
-                owner.identity.let { it != null && it !in dropped && dropped.size < attempt.listed }
-            }
-        }
+        val asked = askedFor(ex, chain, write, attempt.listed, dropped)
         // a duplicate counts under its unit only when that unit's onFailure answers it
         val duplicate = ex is UniqueUowEventRecordViolationException || ex is UniqueModelRecordViolationException
         val countedAs = asked?.uow?.name()?.takeIf { duplicate } ?: name

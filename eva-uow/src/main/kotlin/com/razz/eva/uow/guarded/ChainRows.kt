@@ -85,6 +85,26 @@ internal fun <P : Principal<*>> ownerOf(ex: PersistenceException, write: ChainWr
     else -> null
 }
 
+/**
+ * The unit whose `onFailure` answers a chain's failed write, or null when the failure is rethrown: no unit of an
+ * all-or-nothing chain, the unit of a one-unit chain, and otherwise the owner, if the run can still drop it.
+ */
+internal fun <P : Principal<*>> askedFor(
+    ex: PersistenceException,
+    chain: Composed<P, *>,
+    write: ChainWrite<P>,
+    listed: Int,
+    dropped: Map<SkipIdentity, Any>,
+): Ran<P>? = when {
+    chain.allOrNothing -> null
+    // a one-unit chain's unit answers every failure, as execute's does
+    chain.isOneUnit -> write.ran.single()
+    else -> ownerOf(ex, write)?.takeIf { owner ->
+        // each unit is dropped once, and a run drops no more units than the failed attempt listed
+        owner.identity.let { it != null && it !in dropped && dropped.size < listed }
+    }
+}
+
 private fun batchOf(modelId: ModelId<*>, final: Changes<*>, order: PersistOrder): Set<ModelId<*>> {
     val named = final.modelChangesToPersist.firstOrNull { it.id == modelId } ?: return setOf()
     return when (order) {

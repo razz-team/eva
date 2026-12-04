@@ -18,3 +18,12 @@ package com.razz.eva.uow.guarded
 fun interface ChainFailed {
     suspend fun ran(units: List<RanUnit>, ex: Exception)
 }
+
+// A listener's failure never replaces the chain's: it goes on [ex] as suppressed.
+internal suspend fun ChainFailed.tell(units: List<RanUnit>, ex: Exception) {
+    try {
+        ran(units, ex)
+    } catch (listener: Exception) {
+        if (listener !== ex) ex.addSuppressed(listener)
+    }
+}
