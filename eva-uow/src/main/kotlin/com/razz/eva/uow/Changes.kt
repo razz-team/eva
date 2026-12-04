@@ -425,25 +425,31 @@ internal class ChangesAccumulator private constructor(
         // the instance each id persists as: a registration, or an owned child flattened for it
         val known: MutableMap<ModelId<out Comparable<*>>, Model<*, *>> =
             modelChanges.mapValuesTo(LinkedHashMap()) { (_, change) -> change.model }
+        // an earlier unit's aggregate holds the very instance its change was locked as
+        fun checkLockedInstance(child: Model<*, *>) {
+            val lockedAs = locks[child.id()] ?: return
+            if (child !== lockedAs) throw ChainOverlapException(uowName, child.id())
+        }
+        // Inside one block a touch pins the version it was read at. Across the units of a chain the executor compares
+        // versions instead, and retries.
+        fun checkTouchedVersion(owner: Model<*, *>, child: Model<*, *>, registered: ModelChange?) {
+            val touched = registered as? TouchModel<*, *> ?: return
+            check(isInherited(child.id()) || child.version() == touched.model.version()) {
+                "Aggregate [${owner.id().stringValue()}] owns model [${child.id().stringValue()}] at version " +
+                    "${child.version().version}, and the block touched it at version " +
+                    "${touched.model.version().version}: one of them was read again. Put the touched instance into " +
+                    "the aggregate"
+            }
+        }
         fun flatten(model: Model<*, *>) {
             if (model !is Aggregate<*, *>) return
             for (child in model.ownedModels()) {
-                // an earlier unit's aggregate holds the very instance its change was locked as
-                locks[child.id()]?.let { lockedAs ->
-                    if (child !== lockedAs) throw ChainOverlapException(uowName, child.id())
-                }
+                checkLockedInstance(child)
                 val persistsAs = known[child.id()]
                 if (persistsAs != null && child.isCoveredBy(persistsAs)) continue
-                val claimedUnchanged = modelChanges[child.id()] is NoopModel
-                // Inside one block a touch pins the version it was read at. Across the units of a chain the
-                // executor compares versions instead, and retries.
-                val touched = modelChanges[child.id()] as? TouchModel<*, *>
-                check(touched == null || isInherited(child.id()) || child.version() == touched.model.version()) {
-                    "Aggregate [${model.id().stringValue()}] owns model [${child.id().stringValue()}] at version " +
-                        "${child.version().version}, and the block touched it at version " +
-                        "${touched?.model?.version()?.version}: one of them was read again. Put the touched " +
-                        "instance into the aggregate"
-                }
+                val registered = modelChanges[child.id()]
+                checkTouchedVersion(model, child, registered)
+                val claimedUnchanged = registered is NoopModel
                 // An owned instance that is the later state of what its id persists as takes that entry's
                 // place, as a root does under composition: a child extended after a composed merge, or one
                 // owned by two aggregates, persists once, whichever owner comes first.
