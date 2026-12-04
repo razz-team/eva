@@ -396,6 +396,44 @@ class ComposedExecutorSpec : FunSpec({
             seen shouldBe listOf("attempt 1", "attempt 1" to "seen", "attempt 2", "attempt 2" to "seen")
         }
 
+        test("each lambda runs once per attempt, in step order, after the blocks of the steps before it") {
+            val x = employee(department = home.id())
+            val y = employee(department = home.id())
+            val z = employee(department = home.id())
+            val w = employee(department = home.id())
+            val label = mapOf(x.id() to "x", y.id() to "y", z.id() to "z", w.id() to "w")
+            val calls = mutableListOf<String>()
+            var firstRuns = 0
+            var stored = ""
+            fun recorded(name: String) = unit(name) { p ->
+                val e = checkNotNull(p.employee).model()
+                calls += "block $name ${label.getValue(e.id())}"
+                update(e) { changeDepartment(away) }
+            }
+            coEvery { employees.update(any(), any<Employee>()) } throws stale(x) andThenAnswer { secondArg() }
+            uowx.compose(TestPrincipal, retrying)
+                .then(recorded("First")) {
+                    firstRuns += 1
+                    stored = "stored $firstRuns"
+                    calls += "params First"
+                    proving(x)
+                }
+                .thenEach({ calls += "items"; listOf(y, z) }, recorded("Each")) { e ->
+                    calls += "params Each ${label.getValue(e.id())}"
+                    proving(e)
+                }
+                .then(recorded("Last")) {
+                    calls += "params Last sees $stored"
+                    proving(w)
+                }
+                .execute()
+            fun attempt(n: Int) = listOf(
+                "params First", "block First x", "items", "params Each y", "block Each y", "params Each z",
+                "block Each z", "params Last sees stored $n", "block Last w",
+            )
+            calls shouldBe attempt(1) + attempt(2)
+        }
+
         test("a model in them is the instance the block returned, not the one the write returns") {
             val x = employee(department = home.id())
             val y = employee(department = home.id())
