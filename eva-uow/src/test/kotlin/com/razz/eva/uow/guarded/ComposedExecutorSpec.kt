@@ -255,15 +255,20 @@ class ComposedExecutorSpec : FunSpec({
             val x = employee(department = home.id())
             val y = employee(department = home.id())
             uowx.compose(TestPrincipal, null, "Named")
-                .then(moves("First")) { proving(x) }
-                .then(moves("Second")) { proving(y) }
+                .then(moves("NamedFirst")) { proving(x) }
+                .then(moves("NamedSecond")) { proving(y) }
                 .execute()
-            events.map { it.uowName } shouldBe listOf(UowName("First"), UowName("Second"))
+            events.map { it.uowName } shouldBe listOf(UowName("NamedFirst"), UowName("NamedSecond"))
             spanExporter.finishedSpanItems.count { it.name == "Named" } shouldBe 1
-            metricReader.collectAllMetrics()
-                .filter { it.name == "uow.timer" }
-                .flatMap { it.histogramData.points }
-                .count { it.attributes.get(AttributeKey.stringKey("uow.name")) == "Named" } shouldBe 1
+            for (timer in listOf("uow.timer", "uow.persist.timer")) {
+                val points = metricReader.collectAllMetrics()
+                    .filter { it.name == timer }
+                    .flatMap { it.histogramData.points }
+                points.filter { it.attributes.get(AttributeKey.stringKey("uow.name")) == "Named" }
+                    .sumOf { it.count } shouldBe 1
+                val units = listOf("NamedFirst", "NamedSecond")
+                points.count { it.attributes.get(AttributeKey.stringKey("uow.name")) in units } shouldBe 0
+            }
         }
 
         test("each unit's span names its row; a one-unit chain names its row on the chain's span, as execute does") {
