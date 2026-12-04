@@ -559,9 +559,17 @@ internal class ChangesAccumulator private constructor(
             if (decidedOtherwise) conflicts.add(model.id())
         }
 
-        fun conflicting(persisted: List<ModelChange>): List<ModelChange> = persisted.filter { change ->
-            change.id in conflicts ||
-                earlier[change.id].let { first -> first != null && first != change.model.version() }
+        fun conflicting(persisted: List<ModelChange>): List<ModelChange> {
+            val ids = persisted.mapTo(HashSet()) { it.id }
+            // a conflict names a model a change took in, or one a guarded block read, which it must register
+            check(ids.containsAll(conflicts)) {
+                "The version conflicts of ${(conflicts - ids).map { it.stringValue() }} name no change the unit " +
+                    "persists, so the chain would write them unchecked"
+            }
+            return persisted.filter { change ->
+                change.id in conflicts ||
+                    earlier[change.id].let { first -> first != null && first != change.model.version() }
+            }
         }
 
         // A composed child's block starts from its unit's versions, and its parent takes them back in the merge.
