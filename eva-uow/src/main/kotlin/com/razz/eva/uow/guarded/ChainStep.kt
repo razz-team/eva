@@ -70,7 +70,7 @@ internal class ChainUnit<P, PARAMS, RESULT, UOW>(
 /** A unit built for an attempt, with its params: what runs its block, answers its failure, and writes its row. */
 internal class Prepared<P : Principal<*>, PARAMS : UowParams<PARAMS>>(
     val uow: GuardedUnitOfWork<P, *, PARAMS, *>,
-    private val params: PARAMS,
+    val params: PARAMS,
 ) {
     val idempotencyKey: IdempotencyKey? = params.idempotencyKey
 

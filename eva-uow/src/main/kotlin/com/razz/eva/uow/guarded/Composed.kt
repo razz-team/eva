@@ -65,7 +65,13 @@ class Composed<P : Principal<*>, R> internal constructor(
      * such identity, so its failure is rethrown. Every keyed unit whose row is stored already costs one attempt, so a
      * keyed `thenEach` over many items is a poor fit.
      */
-    suspend fun execute(): R = executor.execute(this)
+    suspend fun execute(): R = executor.execute(this, failed = null)
+
+    /**
+     * Runs the chain as [execute] does, and before it rethrows a failure, tells [failed] which units the failing
+     * attempt ran ([ChainFailed]). It throws what [execute] throws, the same instance.
+     */
+    suspend fun execute(failed: ChainFailed): R = executor.execute(this, failed)
 
     // The steps' results nested left to right in pairs, a thenEach step's as the list of its units' results.
     @Suppress("UNCHECKED_CAST")

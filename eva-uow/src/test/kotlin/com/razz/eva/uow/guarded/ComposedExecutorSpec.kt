@@ -762,6 +762,129 @@ class ComposedExecutorSpec : FunSpec({
             transactions shouldBe 2
             events shouldBe listOf()
         }
+        test("ChainFailed: a failed chain of three units tells all three, with their params, and the instance thrown") {
+            val x = employee(department = home.id())
+            val y = employee(department = home.id())
+            val z = employee(department = home.id())
+            val failure = stale(y)
+            coEvery { employees.update(any(), any<Employee>()) } throws failure
+            val built = mutableListOf<StepParams>()
+            fun chain() = uowx.compose(TestPrincipal, null)
+                .then(moves("A")) { proving(x).also { built += it } }
+                .then(moves("B")) { proving(y).also { built += it } }
+                .then(moves("C")) { proving(z).also { built += it } }
+            val told = mutableListOf<Pair<List<RanUnit>, Exception>>()
+            val thrown = shouldThrow<StaleRecordException> { chain().execute { units, ex -> told += units to ex } }
+            thrown shouldBeSameInstanceAs failure
+            val (units, ex) = told.single()
+            ex shouldBeSameInstanceAs thrown
+            units.map { it.name } shouldBe listOf("A", "B", "C")
+            units.map { it.params } shouldBe built
+            units.zip(built).forEach { (unit, params) -> unit.params shouldBeSameInstanceAs params }
+            shouldThrow<StaleRecordException> { chain().execute() } shouldBeSameInstanceAs failure
+        }
+
+        test("ChainFailed: a unit an earlier attempt dropped is not told, and neither is that attempt") {
+            val x = employee(department = home.id())
+            val z = employee(department = home.id())
+            val failure = StaleRecordException(setOf(z.id()), "employees")
+            val asked = mutableListOf<String>()
+            refusing = { row ->
+                if (row.idempotencyKey == idempotencyKey("b")) throw rowTaken(row)
+                if (row.uowName == UowName("C")) throw failure
+            }
+            val told = mutableListOf<List<String>>()
+            shouldThrow<StaleRecordException> {
+                uowx.compose(TestPrincipal, null)
+                    .then(moves("A")) { proving(x) }
+                    .then(keyed("B", { _, _ -> asked += "B"; "B" }) { notChanged(home) }) {
+                        KeyedStepParams(null, idempotencyKey("b"))
+                    }
+                    .then(moves("C")) { proving(z) }
+                    .execute { units, _ -> told += units.map { it.name } }
+            } shouldBeSameInstanceAs failure
+            asked shouldBe listOf("B")
+            told shouldBe listOf(listOf("A", "C"))
+        }
+
+        test("ChainFailed: after a retry only the last attempt's units are told") {
+            val x = employee(department = home.id())
+            val y = employee(department = home.id())
+            val failure = stale(x)
+            coEvery { employees.update(any(), any<Employee>()) } throws failure
+            val built = mutableListOf<StepParams>()
+            val told = mutableListOf<List<RanUnit>>()
+            shouldThrow<StaleRecordException> {
+                uowx.compose(TestPrincipal, retrying)
+                    .then(moves("A")) { proving(x).also { built += it } }
+                    .then(moves("B")) { proving(y).also { built += it } }
+                    .execute { units, _ -> told += units }
+            } shouldBeSameInstanceAs failure
+            built.size shouldBe 4
+            val units = told.single()
+            units.map { it.name } shouldBe listOf("A", "B")
+            units.zip(built.drop(2)).forEach { (unit, params) -> unit.params shouldBeSameInstanceAs params }
+        }
+
+        test("ChainFailed: a listener that throws leaves the chain's failure, with the listener's suppressed on it") {
+            val x = employee(department = home.id())
+            val y = employee(department = home.id())
+            val failure = stale(x)
+            coEvery { employees.update(any(), any<Employee>()) } throws failure
+            val thrown = shouldThrow<StaleRecordException> {
+                uowx.compose(TestPrincipal, null)
+                    .then(moves("A")) { proving(x) }
+                    .then(moves("B")) { proving(y) }
+                    .execute { _, _ -> error("listener") }
+            }
+            thrown shouldBeSameInstanceAs failure
+            thrown.suppressed.map { it.message } shouldBe listOf("listener")
+        }
+
+        test("ChainFailed: a chain that returns is not told, a failure an onFailure answered included") {
+            val x = employee(department = home.id())
+            refuseKeys("b")
+            var told = 0
+            uowx.compose(TestPrincipal, null).then(moves("A")) { proving(x) }.execute { _, _ -> told += 1 }
+            val (_, b) = uowx.compose(TestPrincipal, null)
+                .then(moves("A")) { proving(x) }
+                .then(keyed("B") { notChanged(home) }) { KeyedStepParams(null, idempotencyKey("b")) }
+                .execute { _, _ -> told += 1 }
+            b shouldBe "answered by B"
+            told shouldBe 0
+        }
+
+        test("ChainFailed: a unit is told once its block started; one whose params or items lambda threw is not") {
+            val x = employee(department = home.id())
+            val told = mutableListOf<List<String>>()
+            val listener = ChainFailed { units, _ -> told += units.map { it.name } }
+            shouldThrow<IllegalStateException> {
+                uowx.compose(TestPrincipal, null)
+                    .then(moves("A")) { proving(x) }
+                    .then(moves("B")) { error("no params") }
+                    .execute(listener)
+            }.message shouldBe "no params"
+            shouldThrow<IllegalStateException> {
+                uowx.compose(TestPrincipal, null)
+                    .then(moves("A")) { proving(x) }
+                    .thenEach({ _ -> error("no items") }, moves("Each")) { e: Employee -> proving(e) }
+                    .execute(listener)
+            }.message shouldBe "no items"
+            shouldThrow<IllegalStateException> {
+                uowx.compose(TestPrincipal, null)
+                    .then(moves("A")) { proving(x) }
+                    .then(unit("Throws") { error("in the block") }) { StepParams(null) }
+                    .then(moves("C")) { proving(employee(department = home.id())) }
+                    .execute(listener)
+            }.message shouldBe "in the block"
+            shouldThrow<IllegalStateException> {
+                uowx.compose(TestPrincipal, null)
+                    .then(moves("A")) { error("first params") }
+                    .execute(listener)
+            }.message shouldBe "first params"
+            told shouldBe listOf(listOf("A"), listOf("A"), listOf("A", "Throws"), listOf())
+            noWrites()
+        }
     }
 
     context("proofs") {

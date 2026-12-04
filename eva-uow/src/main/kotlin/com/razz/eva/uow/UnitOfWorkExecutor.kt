@@ -31,6 +31,7 @@ import com.razz.eva.uow.OtelAttributes.WILL_RETRY
 import com.razz.eva.uow.UnitOfWorkExecutor.ClassToUow
 import com.razz.eva.uow.guarded.ChainKeys
 import com.razz.eva.uow.guarded.ChainSlot
+import com.razz.eva.uow.guarded.ChainFailed
 import com.razz.eva.uow.guarded.ChainStep
 import com.razz.eva.uow.guarded.ChainWrite
 import com.razz.eva.uow.guarded.Composed
@@ -38,6 +39,7 @@ import com.razz.eva.uow.guarded.Composing
 import com.razz.eva.uow.guarded.GuardedUnitOfWork
 import com.razz.eva.uow.guarded.Kept
 import com.razz.eva.uow.guarded.Ran
+import com.razz.eva.uow.guarded.RanUnit
 import com.razz.eva.uow.guarded.SkipIdentity
 import com.razz.eva.uow.guarded.checkChainConfiguration
 import com.razz.eva.uow.guarded.checkChainResult
@@ -200,13 +202,15 @@ class UnitOfWorkExecutor(
 
     // Runs the chain's attempts: performs every step, checks every result and version, persists once with a row per
     // unit, and publishes the rows.
-    internal suspend fun <P : Principal<*>, R> execute(chain: Composed<P, R>): R {
+    internal suspend fun <P : Principal<*>, R> execute(chain: Composed<P, R>, failed: ChainFailed?): R {
         val startTime = System.nanoTime()
         var name = chain.name ?: "<chain>"
         val uowSpan = uowSpan().apply {
             updateName(name)
             setAttribute(UOW_NAME, name)
         }
+        // the units whose block the current attempt started, for [failed]
+        var started = mutableListOf<RanUnit>()
         try {
             var currentAttempt = 0
             // only the retries the chain's retry granted: a fresh attempt after a dropped unit takes none
@@ -215,8 +219,9 @@ class UnitOfWorkExecutor(
             // the units this run dropped, each with the result its onFailure returned
             val dropped = mutableMapOf<SkipIdentity, Any>()
             while (true) {
+                started = mutableListOf()
                 val now = clock.instant()
-                val attempt = performChain(chain, currentAttempt, run, now, uowSpan, dropped) {
+                val attempt = performChain(chain, currentAttempt, run, now, uowSpan, dropped, started) {
                     if (currentAttempt == 0 && chain.name == null) {
                         name = it
                         uowSpan.updateName(name)
@@ -256,10 +261,20 @@ class UnitOfWorkExecutor(
             }
         } catch (ex: Exception) {
             uowSpan.recordException(ex)
+            if (failed != null) tellFailed(failed, started.toList(), ex)
             throw ex
         } finally {
             timer.record(System.nanoTime() - startTime, Attributes.of(AttributeKey.stringKey("uow.name"), name))
             uowSpan.end()
+        }
+    }
+
+    // A listener's failure never replaces the chain's: it goes on [ex] as suppressed.
+    private suspend fun tellFailed(failed: ChainFailed, units: List<RanUnit>, ex: Exception) {
+        try {
+            failed.ran(units, ex)
+        } catch (listener: Exception) {
+            if (listener !== ex) ex.addSuppressed(listener)
         }
     }
 
@@ -355,8 +370,8 @@ class UnitOfWorkExecutor(
     }
 
     // One attempt of a chain's units, step by step, each started from the changes of the last unit that ran, without
-    // the write. A unit [dropped] names is not run: its kept result takes its place. [named] gets the first unit's name
-    // once it is built.
+    // the write. A unit [dropped] names is not run: its kept result takes its place. [started] gets each unit as its
+    // block starts. [named] gets the first unit's name once it is built.
     private suspend fun <P : Principal<*>> performChain(
         chain: Composed<P, *>,
         attempt: Int,
@@ -364,6 +379,7 @@ class UnitOfWorkExecutor(
         now: Instant,
         uowSpan: Span,
         dropped: Map<SkipIdentity, Any>,
+        started: MutableList<RanUnit>,
         named: (String) -> Unit,
     ): ChainAttempt<P> {
         val steps = mutableListOf<List<ChainSlot>>()
@@ -401,6 +417,7 @@ class UnitOfWorkExecutor(
                 }
                 if (keyed != null && keyed in dropped) return@map Kept(dropped.getValue(keyed))
                 val rowId = UowEvent.Id.random()
+                started += RanUnit(unitName, prepared.params)
                 val changes = instrumentedPerform(unitName) { acquisitions ->
                     withContext(PrimaryConnectionRequiredFlag + acquisitions + uowSpan.asContextElement()) {
                         performingSpan(unitName)

@@ -22,6 +22,7 @@ import com.razz.eva.uow.UnitOfWorkExecutor
 import io.kotest.assertions.throwables.shouldThrow
 import io.kotest.matchers.shouldBe
 import io.kotest.matchers.types.shouldBeInstanceOf
+import io.kotest.matchers.types.shouldBeSameInstanceAs
 import org.jooq.impl.DSL
 import org.jooq.impl.SQLDataType
 import java.util.UUID
@@ -163,6 +164,30 @@ class ChainRowsPersistenceSpec : PersistenceBaseSpec({
                 answer shouldBe "answered $taken"
                 failures.single().shouldBeInstanceOf<UniqueModelRecordViolationException>()
                 checkNotNull(module.departmentRepo.findByName("fine-registered-$run")).id().stringValue() shouldBe fine
+            }
+        }
+        When("Three units add a department each under Unspecified, the last with the taken name, told on failure") {
+            failures.clear()
+            val told = mutableListOf<List<String>>()
+            var toldEx: Exception? = null
+            var storedWhenTold: Any? = "not told"
+            val thrown = shouldThrow<UniqueModelRecordViolationException> {
+                module.uowx.compose(TestPrincipal, null)
+                    .then(unit("TellsFirst", PersistOrder.Unspecified)) { adds("tells-1-$run", null) }
+                    .then(unit("TellsSecond", PersistOrder.Unspecified)) { adds("tells-2-$run", null) }
+                    .then(unit("TellsTaken", PersistOrder.Unspecified)) { adds(taken, null) }
+                    .execute { units, ex ->
+                        told += units.map { "${it.name}:${(it.params as ChainedDepartmentUow.Params).name}" }
+                        toldEx = ex
+                        storedWhenTold = module.departmentRepo.findByName("tells-1-$run")
+                    }
+            }
+
+            Then("The listener gets the three units and the exception thrown, after the write rolled back") {
+                told shouldBe listOf(listOf("TellsFirst:tells-1-$run", "TellsSecond:tells-2-$run", "TellsTaken:$taken"))
+                toldEx shouldBeSameInstanceAs thrown
+                storedWhenTold shouldBe null
+                failures shouldBe listOf()
             }
         }
     }
