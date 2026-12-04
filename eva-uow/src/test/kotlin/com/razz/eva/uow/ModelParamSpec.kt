@@ -1,7 +1,6 @@
 package com.razz.eva.uow
 
 import com.razz.eva.domain.TestModel
-import com.razz.eva.domain.TestModelId
 import com.razz.eva.domain.TestModelId.Companion.randomTestModelId
 import com.razz.eva.uow.InstantiationContextFixtures.AFTER_RETRY
 import com.razz.eva.uow.InstantiationContextFixtures.INITIAL
@@ -11,14 +10,8 @@ import io.kotest.assertions.throwables.shouldThrow
 import io.kotest.core.spec.style.FunSpec
 import io.kotest.matchers.shouldBe
 import io.kotest.matchers.string.shouldContain
-import kotlinx.serialization.KSerializer
-import kotlinx.serialization.builtins.NothingSerializer
-import kotlinx.serialization.builtins.serializer
-import kotlinx.serialization.encoding.Decoder
-import kotlinx.serialization.encoding.Encoder
 import kotlinx.serialization.json.Json
 import java.time.Duration
-import java.util.UUID
 
 class ModelParamSpec : FunSpec({
 
@@ -109,18 +102,11 @@ class ModelParamSpec : FunSpec({
         queryCount shouldBe 1
     }
 
-    test("Deserialized model param returns its id but refuses to load a model") {
-        val idSerializer = object : KSerializer<TestModelId> {
-            override val descriptor = String.serializer().descriptor
-            override fun serialize(encoder: Encoder, value: TestModelId) = encoder.encodeString(value.stringValue())
-            override fun deserialize(decoder: Decoder) = TestModelId(UUID.fromString(decoder.decodeString()))
+    test("Model param cannot be decoded") {
+        val ex = shouldThrow<IllegalStateException> {
+            Json.decodeFromString(ModelParam.Serializer, "\"${randomTestModelId().stringValue()}\"")
         }
-        val id = randomTestModelId()
-        val serializer = ModelParam.Serializer(idSerializer, NothingSerializer())
-        val modelParam = Json.decodeFromString(serializer, "\"${id.stringValue()}\"")
-        modelParam.id() shouldBe id
-        val ex = shouldThrow<IllegalStateException> { modelParam.model() }
-        ex.message shouldContain "was deserialized and can not load its model"
+        ex.message shouldContain "cannot be decoded"
     }
 })
 

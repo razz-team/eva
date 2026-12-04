@@ -1,5 +1,5 @@
 [versions]
-flywaydb = "13.10.3"
+flywaydb = "13.13.0"
 detekt = "1.23.8"
 kotlin = "2.4.21"
 kotlinx-serialization = "1.11.0"
@@ -12,7 +12,7 @@ hikari = { module = "com.zaxxer:HikariCP", version = "7.1.0" }
 kotlin-logging = { module = "io.github.microutils:kotlin-logging", version = "3.0.5" }
 logback = { module = "ch.qos.logback:logback-classic", version = "1.6.8" }
 mockk = { module = "io.mockk:mockk", version = "1.14.12" }
-kctfork-core = { module = "dev.zacsweers.kctfork:core", version = "0.13.0" }
+kctfork-core = { module = "dev.zacsweers.kctfork:core", version = "0.15.0" }
 postgres = { module = "org.postgresql:postgresql", version = "42.7.15" }
 
 # BOMs
@@ -21,12 +21,12 @@ kotlinx-coroutines-bom = { module = "org.jetbrains.kotlinx:kotlinx-coroutines-bo
 kotlinx-serialization-bom = { module = "org.jetbrains.kotlinx:kotlinx-serialization-bom", version.ref = "kotlinx-serialization" }
 
 jooq-bom = { module = "org.jooq:jooq-bom", version = "3.21.10" }
-jackson-bom = { module = "com.fasterxml.jackson:jackson-bom", version = "2.22.4" }
+jackson-bom = { module = "com.fasterxml.jackson:jackson-bom", version = "2.23.0" }
 vertx-bom = { module = "io.vertx:vertx-stack-depchain", version = "5.2.3" }
 
 micrometer-bom = { module = "io.micrometer:micrometer-bom", version = "1.17.2" }
-opentelemetry-instrumentation-bom = { module = "io.opentelemetry.instrumentation:opentelemetry-instrumentation-bom", version = "2.33.1" }
-opentelemetry-instrumentation-alpha-bom = { module = "io.opentelemetry.instrumentation:opentelemetry-instrumentation-bom-alpha", version = "2.33.1-alpha" }
+opentelemetry-instrumentation-bom = { module = "io.opentelemetry.instrumentation:opentelemetry-instrumentation-bom", version = "2.34.0" }
+opentelemetry-instrumentation-alpha-bom = { module = "io.opentelemetry.instrumentation:opentelemetry-instrumentation-bom-alpha", version = "2.34.0-alpha" }
 
 testcontainers-bom = { module = "org.testcontainers:testcontainers-bom", version = "2.0.5" }
 kotest-bom = { module = "io.kotest:kotest-bom", version = "6.2.7" }
@@ -35,6 +35,7 @@ kotest-bom = { module = "io.kotest:kotest-bom", version = "6.2.7" }
 kotlin-stdlib = { module = "org.jetbrains.kotlin:kotlin-stdlib" }
 kotlin-reflect = { module = "org.jetbrains.kotlin:kotlin-reflect" }
 kotlin-compiler-embeddable = { module = "org.jetbrains.kotlin:kotlin-compiler-embeddable" }
+kotlin-serialization-compiler-plugin-embeddable = { module = "org.jetbrains.kotlin:kotlin-serialization-compiler-plugin-embeddable" }
 
 kotlin-coroutines = { module = "org.jetbrains.kotlinx:kotlinx-coroutines-core" }
 kotlin-coroutines-slf4j = { module = "org.jetbrains.kotlinx:kotlinx-coroutines-slf4j" }

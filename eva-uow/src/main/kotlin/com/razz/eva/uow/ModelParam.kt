@@ -5,11 +5,15 @@ import com.razz.eva.domain.Model
 import com.razz.eva.domain.ModelId
 import com.razz.eva.uow.ModelParam.Serializer
 import java.time.Duration
+import kotlinx.serialization.ContextualSerializer
+import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.KSerializer
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.SerializationException
 import kotlinx.serialization.descriptors.SerialDescriptor
 import kotlinx.serialization.encoding.Decoder
 import kotlinx.serialization.encoding.Encoder
+import kotlinx.serialization.serializerOrNull
 
 @Serializable(with = Serializer::class)
 class ModelParam<MID : ModelId<out Comparable<*>>, M : Model<MID, *>> private constructor(
@@ -41,19 +45,29 @@ class ModelParam<MID : ModelId<out Comparable<*>>, M : Model<MID, *>> private co
         return heldNanos > staleAfterNanos
     }
 
-    class Serializer<MID : ModelId<out Comparable<*>>>(
-        private val idSerializer: KSerializer<MID>,
-        @Suppress("unused") private val modelNoopSerializer: KSerializer<Nothing>,
-    ) : KSerializer<ModelParam<MID, *>> {
-        override val descriptor: SerialDescriptor = idSerializer.descriptor
-        override fun serialize(encoder: Encoder, value: ModelParam<MID, *>) =
-            idSerializer.serialize(encoder, value.id)
-        override fun deserialize(decoder: Decoder): ModelParam<MID, *> {
-            val id = idSerializer.deserialize(decoder)
-            return ModelParam(id) {
-                error("ModelParam [${id.stringValue()}] was deserialized and can not load its model")
-            }
+    /**
+     * Writes a [ModelParam] as its id, with the serializer of the id's run-time class, so a `ModelParam<MID, M>`
+     * field needs no serializer for `M`. A serializer chosen for the id type at the field is not used: redact on the
+     * id class. An id class without a serializer fails the write, or the compile under eva's params compiler plugin.
+     * It cannot decode: params are never read back.
+     */
+    object Serializer : KSerializer<ModelParam<*, *>> {
+
+        @OptIn(ExperimentalSerializationApi::class)
+        override val descriptor: SerialDescriptor =
+            SerialDescriptor("com.razz.eva.uow.ModelParam", ContextualSerializer(ModelId::class).descriptor)
+
+        override fun serialize(encoder: Encoder, value: ModelParam<*, *>) {
+            val id: Any = value.id
+            // An enum entry with a body is an anonymous subclass, which has no serializer of its own.
+            val idClass = (id as? Enum<*>)?.declaringJavaClass ?: id.javaClass
+            val idSerializer = encoder.serializersModule.serializerOrNull(idClass)
+                ?: throw SerializationException("ModelParam cannot write its id: ${idClass.name} has no serializer")
+            encoder.encodeSerializableValue(idSerializer, id)
         }
+
+        override fun deserialize(decoder: Decoder): ModelParam<*, *> =
+            error("A ModelParam cannot be decoded: params are written for the audit and never read back")
     }
 
     companion object Factory {
