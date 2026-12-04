@@ -55,9 +55,11 @@ class TouchSpec : FunSpec({
         first.withResult(Unit, null, PersistOrder.Registration)
         return ChangesAccumulator.seededFrom(first.handOff(), "Later")
     }
+    // a chain's first unit, started as the executor starts it: from an empty block's hand-off
+    fun firstUnit(name: String) = ChangesAccumulator.seededFrom(ChangesAccumulator().handOffToNextUnit(mapOf()), name)
     // the accumulator the next unit of a chain starts from, after a unit that registered what [earlier] does
     fun nextUnit(earlier: ChangesAccumulator.() -> Unit): ChangesAccumulator {
-        val first = ChangesAccumulator()
+        val first = firstUnit("First")
         first.earlier()
         first.withResult(Unit, null, PersistOrder.Registration)
         return ChangesAccumulator.seededFrom(first.handOffToNextUnit(mapOf()), "Later")
@@ -298,7 +300,7 @@ class TouchSpec : FunSpec({
         }
         test("a composed child's first registration reaches its parent through the merge") {
             val x = employee()
-            val parent = ChangesAccumulator()
+            val parent = firstUnit("Parent")
             val child = ChangesAccumulator.seededFrom(parent.handOff(), "Child")
             child.touching(x)
             parent.merging("Child", child.withResult(Unit, null, PersistOrder.Registration))
@@ -310,12 +312,12 @@ class TouchSpec : FunSpec({
         test("an owned model a composed child saw, or its parent saw before the child, reaches the next unit") {
             val x = employee()
             val y = employee()
-            val parentSaw = ChangesAccumulator()
+            val parentSaw = firstUnit("ParentSaw")
             parentSaw.claimingUnchanged(owning(x))
             val child = ChangesAccumulator.seededFrom(parentSaw.handOff(), "Child")
             child.touching(y)
             parentSaw.merging("Child", child.withResult(Unit, null, PersistOrder.Registration))
-            val childSaw = ChangesAccumulator()
+            val childSaw = firstUnit("ChildSaw")
             val seeing = ChangesAccumulator.seededFrom(childSaw.handOff(), "Child")
             seeing.claimingUnchanged(owning(x))
             childSaw.merging("Child", seeing.withResult(Unit, null, PersistOrder.Registration))
@@ -344,6 +346,18 @@ class TouchSpec : FunSpec({
             unit.changesAtAnotherVersion() shouldBe listOf()
             unit.withResult(Unit, null, PersistOrder.Registration)
             val later = ChangesAccumulator.seededFrom(unit.handOffToNextUnit(mapOf()), "Later")
+            later.changesAtAnotherVersion() shouldBe listOf()
+        }
+        test("a block no chain started records no versions: the unit after it is compared with none") {
+            val x = employee()
+            val y = employee()
+            val plain = ChangesAccumulator()
+            plain.touching(x)
+            plain.claimingUnchanged(owning(y))
+            plain.withResult(Unit, null, PersistOrder.Registration)
+            val later = ChangesAccumulator.seededFrom(plain.handOffToNextUnit(mapOf()), "Later")
+            later.updating(at(2, x).mutating { changeDepartment(away) })
+            later.updating(at(2, y).mutating { changeDepartment(away) })
             later.changesAtAnotherVersion() shouldBe listOf()
         }
         test("a unit that saw a model at two versions decided on the first") {

@@ -378,8 +378,12 @@ class UnitOfWorkExecutor(
             steps += units.map { unit ->
                 if (place != null && place in dropped) return@map Kept(dropped.getValue(place))
                 val context = InstantiationContext.External(attempt, chain.principal, run)
-                // a later unit starts from the earlier units' changes, the guarded models they changed locked
-                val handOff = last?.let { before ->
+                // a later unit starts from the earlier units' changes, the guarded models they changed locked; the
+                // first from an empty block's, so it records the versions the later units compare with
+                val before = last
+                val handOff = if (before == null) {
+                    ChangesAccumulator().handOffToNextUnit(mapOf())
+                } else {
                     checkNotNull(before.changes.accumulator)
                         .handOffToNextUnit(locksOf(before.changes, before.uow.guarding()))
                 }
