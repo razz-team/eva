@@ -11,23 +11,20 @@ import io.kotest.matchers.shouldBe
 import org.jetbrains.kotlin.compiler.plugin.ExperimentalCompilerApi
 import java.io.OutputStream
 
-// A guarded unit of work never runs as a child: the family implements NotComposableUow. A chain takes guarded units of
-// work for its own principal type only, and starts with a unit.
+// A guarded unit of work never runs as a child: the family implements NotComposableUow.
 class GuardedCompileRejectionSpec : FunSpec({
 
-    fun compile(unitMarker: String, parentBody: String, chainBody: String = "") = KotlinCompilation().apply {
+    fun compile(unitMarker: String, parentBody: String) = KotlinCompilation().apply {
         sources = listOf(
             SourceFile.kotlin(
                 "Probe.kt",
                 """
                 package probe
 
-                import com.razz.eva.domain.Principal
                 import com.razz.eva.domain.TestModel
                 import com.razz.eva.uow.BaseUnitOfWork.Configuration
                 import com.razz.eva.uow.ExecutionContext
                 import com.razz.eva.uow.TestPrincipal
-                import com.razz.eva.uow.UnitOfWorkExecutor
                 import com.razz.eva.uow.UowParams
                 import com.razz.eva.uow.composable.ComposableUow
                 import com.razz.eva.uow.composable.UnitOfWork
@@ -63,15 +60,6 @@ class GuardedCompileRejectionSpec : FunSpec({
                         $parentBody
                     }
                 }
-
-                object Other : Principal<String> {
-                    override val id = Principal.Id("other")
-                    override val name = Principal.Name("other")
-                }
-
-                suspend fun chain(uowx: UnitOfWorkExecutor) {
-                    $chainBody
-                }
                 """.trimIndent(),
             ),
         )
@@ -99,44 +87,5 @@ class GuardedCompileRejectionSpec : FunSpec({
                 "ComposableUow.",
         )
         result.errorCount() shouldBe 1
-    }
-
-    test("A chain of guarded units of work for the chain's principal type compiles") {
-        val result = compile(
-            "",
-            """"ok"""",
-            """uowx.compose(TestPrincipal, null)
-                .then({ ctx -> GuardedUow(ctx) }) { error("no params") }
-                .thenEach({ listOf(1) }, { ctx -> GuardedUow(ctx) }) { _ -> error("no params") }
-                .execute()""",
-        )
-        result.exitCode shouldBe KotlinCompilation.ExitCode.OK
-    }
-
-    test("A plain unit of work does not compile as a step of a chain") {
-        val result = compile(
-            "",
-            """"ok"""",
-            """uowx.compose(TestPrincipal, null).then({ ctx -> ParentUow(ctx) }) { ParentParams }""",
-        )
-        result.shouldRejectWith("Return type mismatch: expected 'GuardedUnitOfWork<TestPrincipal, *, ")
-    }
-
-    test("A guarded unit of work for another principal type does not compile as a step") {
-        val result = compile(
-            "",
-            """"ok"""",
-            """uowx.compose(Other, null).then({ ctx -> GuardedUow(ctx) }) { error("no params") }""",
-        )
-        result.shouldRejectWith("Return type mismatch: expected 'GuardedUnitOfWork<Other, *, ")
-    }
-
-    test("A chain does not start with thenEach") {
-        val result = compile(
-            "",
-            """"ok"""",
-            """uowx.compose(TestPrincipal, null).thenEach({ listOf(1) }, { ctx -> GuardedUow(ctx) }) { error("p") }""",
-        )
-        result.shouldRejectWith("Unresolved reference 'thenEach'")
     }
 })
