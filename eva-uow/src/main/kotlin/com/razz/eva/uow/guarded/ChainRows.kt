@@ -14,6 +14,14 @@ import com.razz.eva.uow.PersistedRow
 import java.util.Collections
 import java.util.IdentityHashMap
 
+/** What an attempt writes: the units it ran, the chain's changes, the order they are written in, and the rows. */
+internal class ChainWrite<P : Principal<*>>(val ran: List<Ran<P>>, name: String) {
+    // every unit's changes hold every earlier unit's, so the last unit's are the chain's
+    val final: Changes<*> = ran.last().changes
+    val order: PersistOrder = chainOrder(name, ran.map { it.changes.persistOrder })
+    val rows: List<PersistedRow<*>> = rowsOf(ran, final)
+}
+
 /**
  * The rows of a chain's attempt, one for each unit it ran, in run order. Each event the chain writes goes to the row of
  * the first unit whose changes hold that instance: a unit's block starts from the changes of the unit before, and the
@@ -74,28 +82,20 @@ internal class Dropped {
 }
 
 /**
- * The unit a failed write belongs to, whose `onFailure` answers it, or null when no single unit owns it. A one-unit
- * chain owns every failure, as `execute` does. A row's unique violation belongs to the unit the row was written for. A
- * model's unique violation belongs to the one unit whose row holds events for that model; under
+ * The unit of a chain of more than one unit that a failed write belongs to, whose `onFailure` answers it, or null when
+ * no single unit owns it. A row's unique violation belongs to the unit the row was written for. A model's unique
+ * violation belongs to the one unit whose row holds events for that model; under
  * [PersistOrder.Unspecified] the repositories write a batch per exact class and kind of change and name the batch's
  * first model, so it belongs to the one unit whose row holds events for any model of that batch.
  */
-internal fun <P : Principal<*>> ownerOf(
-    ex: PersistenceException,
-    ran: List<Ran<P>>,
-    rows: List<PersistedRow<*>>,
-    final: Changes<*>,
-    order: PersistOrder,
-    oneUnit: Boolean,
-): Ran<P>? = when {
-    oneUnit -> ran.single()
-    ex is UniqueUowEventRecordViolationException -> ran.singleOrNull { it.rowId.uuidValue() == ex.uowId }
+internal fun <P : Principal<*>> ownerOf(ex: PersistenceException, write: ChainWrite<P>): Ran<P>? = when {
+    ex is UniqueUowEventRecordViolationException -> write.ran.singleOrNull { it.rowId.uuidValue() == ex.uowId }
     ex is UniqueModelRecordViolationException -> {
-        val batch = batchOf(ex.modelId, final, order)
-        ran.indices
-            .filter { unit -> rows[unit].modelEvents.any { it.modelId in batch } }
+        val batch = batchOf(ex.modelId, write.final, write.order)
+        write.ran.indices
+            .filter { unit -> write.rows[unit].modelEvents.any { it.modelId in batch } }
             .singleOrNull()
-            ?.let { ran[it] }
+            ?.let { write.ran[it] }
     }
     else -> null
 }

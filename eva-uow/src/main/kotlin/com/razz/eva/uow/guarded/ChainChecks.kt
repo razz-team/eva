@@ -25,13 +25,13 @@ internal fun locksOf(changes: Changes<*>, guarding: Guarding): Map<ModelId<out C
         }
         .associate { it.id to it.model }
 
-// The units of a chain share the first unit's Guarding, so the locks it picks cover every unit's guarded models.
-internal fun chainGuarding(uow: GuardedUnitOfWork<*, *, *, *>, chain: Guarding?): Guarding {
-    check(chain == null || uow.guarding() === chain) {
+// The units of a chain share the first unit's Guarding, so the locks it picks cover every unit's guarded models. Each
+// unit is checked against the unit before it ([before]), and so against the first.
+internal fun checkSameGuarding(uow: GuardedUnitOfWork<*, *, *, *>, before: GuardedUnitOfWork<*, *, *, *>?) {
+    check(before == null || uow.guarding() === before.guarding()) {
         "${uow.label()} holds another Guarding than the first unit of its chain. The units of a chain share one " +
             "Guarding, the application's"
     }
-    return chain ?: uow.guarding()
 }
 
 // A chain writes in one FLUSH transaction and roundtrips every result, so it refuses a unit configured otherwise.

@@ -32,22 +32,20 @@ import com.razz.eva.uow.UnitOfWorkExecutor.ClassToUow
 import com.razz.eva.uow.guarded.ChainKeys
 import com.razz.eva.uow.guarded.ChainSlot
 import com.razz.eva.uow.guarded.ChainStep
+import com.razz.eva.uow.guarded.ChainWrite
 import com.razz.eva.uow.guarded.Composed
 import com.razz.eva.uow.guarded.Composing
 import com.razz.eva.uow.guarded.Dropped
 import com.razz.eva.uow.guarded.GuardedUnitOfWork
-import com.razz.eva.uow.guarded.Guarding
 import com.razz.eva.uow.guarded.Kept
 import com.razz.eva.uow.guarded.Ran
 import com.razz.eva.uow.guarded.SkipIdentity
-import com.razz.eva.uow.guarded.chainGuarding
-import com.razz.eva.uow.guarded.chainOrder
 import com.razz.eva.uow.guarded.checkChainConfiguration
 import com.razz.eva.uow.guarded.checkChainResult
+import com.razz.eva.uow.guarded.checkSameGuarding
 import com.razz.eva.uow.guarded.checkVersions
 import com.razz.eva.uow.guarded.locksOf
 import com.razz.eva.uow.guarded.ownerOf
-import com.razz.eva.uow.guarded.rowsOf
 import io.opentelemetry.api.OpenTelemetry
 import io.opentelemetry.api.common.AttributeKey
 import io.opentelemetry.api.common.Attributes
@@ -225,56 +223,33 @@ class UnitOfWorkExecutor(
                         uowSpan.setAttribute(UOW_NAME, name)
                     }
                 }
-                val ran = attempt.ran
-                if (ran.isEmpty()) return chain.results(attempt.steps.map { units -> units.map { it.result } })
-                // every unit's changes hold every earlier unit's, so the last unit's are the chain's
-                val final = ran.last().changes
-                val order = chainOrder(name, ran.map { it.changes.persistOrder })
-                uowSpan.setAttribute(MODEL_ID, final.modelChangesToPersist.map { it.id.stringValue() })
+                if (attempt.ran.isEmpty()) return chain.results(attempt.results { it.result })
+                val write = ChainWrite(attempt.ran, name)
+                uowSpan.setAttribute(MODEL_ID, write.final.modelChangesToPersist.map { it.id.stringValue() })
                 uowSpan.setAttribute(PRINCIPAL_ID, chain.principal.id.toString())
-                val rows = rowsOf(ran, final)
                 val (uowEvents, persisted) = try {
-                    // a version conflict retries first: the result checks judge the state the retry reads
-                    checkVersions(final)
-                    ran.forEach { checkChainResult(it.uow.name(), it.changes, final) }
-                    timed(persistTimer, name) {
-                        withContext(uowSpan.asContextElement()) {
-                            persistingSpan(name).use {
-                                persisting.persist(
-                                    rows = rows,
-                                    principal = chain.principal,
-                                    modelChanges = final.modelChangesToPersist,
-                                    entityChanges = final.entityChangesToPersist,
-                                    now = now,
-                                    persistOrder = order,
-                                    connectionMode = REQUIRE_NEW,
-                                )
-                            }
-                        }
-                    }
+                    writeChain(write, chain.principal, now, name, uowSpan)
                 } catch (ex: PersistenceException) {
                     val failure =
-                        chainFailure(ex, chain, attempt, rows, name, currentAttempt, retries, dropped, uowSpan)
+                        chainFailure(ex, chain, attempt, write, name, currentAttempt, retries, dropped, uowSpan)
                     when (failure) {
                         is ChainFailure.Again -> {
                             if (failure.retried) retries += 1
                             currentAttempt += 1
-                            null
+                            continue
                         }
                         is ChainFailure.Answered -> return chain.results(listOf(listOf(failure.result)))
                     }
-                } ?: continue
-                rows.forEach { incrementEventsMetric(it.modelEvents, it.uowName) }
+                }
+                write.rows.forEach { incrementEventsMetric(it.modelEvents, it.uowName) }
                 uowEvents.forEach { persisting.publish(it) }
                 // as execute does; a longer chain names each row on its unit's span
                 if (chain.isOneUnit) uowSpan.setAttribute(UOW_ID, uowEvents.single().id.toString())
                 return chain.results(
-                    attempt.steps.map { units ->
-                        units.map { slot ->
-                            when (slot) {
-                                is Ran<*> -> result(slot.changes, final.modelChangesToPersist, persisted)
-                                is Kept -> slot.result
-                            }
+                    attempt.results { slot ->
+                        when (slot) {
+                            is Ran<*> -> result(slot.changes, write.final.modelChangesToPersist, persisted)
+                            is Kept -> slot.result
                         }
                     },
                 )
@@ -288,9 +263,39 @@ class UnitOfWorkExecutor(
         }
     }
 
-    /** One attempt of a chain: what each step's units left, and how many units its steps listed. */
-    private class ChainAttempt<P : Principal<*>>(val steps: List<List<ChainSlot>>, val listed: Int) {
+    /** One attempt of a chain: what each step's units left, one slot for each unit a step listed. */
+    private class ChainAttempt<P : Principal<*>>(private val steps: List<List<ChainSlot>>) {
         val ran: List<Ran<P>> = steps.flatten().filterIsInstance<Ran<P>>()
+        val listed: Int = steps.sumOf { it.size }
+
+        fun results(of: (ChainSlot) -> Any?): List<List<Any?>> = steps.map { units -> units.map(of) }
+    }
+
+    private suspend fun writeChain(
+        write: ChainWrite<*>,
+        principal: Principal<*>,
+        now: Instant,
+        name: String,
+        uowSpan: Span,
+    ): Pair<List<UowEvent>, List<Model<*, *>>> {
+        // a version conflict retries first: the result checks judge the state the retry reads
+        checkVersions(write.final)
+        write.ran.forEach { checkChainResult(it.uow.name(), it.changes, write.final) }
+        return timed(persistTimer, name) {
+            withContext(uowSpan.asContextElement()) {
+                persistingSpan(name).use {
+                    persisting.persist(
+                        rows = write.rows,
+                        principal = principal,
+                        modelChanges = write.final.modelChangesToPersist,
+                        entityChanges = write.final.entityChangesToPersist,
+                        now = now,
+                        persistOrder = write.order,
+                        connectionMode = REQUIRE_NEW,
+                    )
+                }
+            }
+        }
     }
 
     /** What follows a chain's failed write: another attempt, or the answer of a one-unit chain's unit. */
@@ -305,7 +310,7 @@ class UnitOfWorkExecutor(
         ex: PersistenceException,
         chain: Composed<P, *>,
         attempt: ChainAttempt<P>,
-        rows: List<PersistedRow<*>>,
+        write: ChainWrite<P>,
         name: String,
         currentAttempt: Int,
         retries: Int,
@@ -326,13 +331,11 @@ class UnitOfWorkExecutor(
             logger.warn(ex) { "Retrying chain: $name. Attempt: ${currentAttempt + 1}" }
             return ChainFailure.Again(retried = true)
         }
-        val ran = attempt.ran
-        val final = ran.last().changes
-        val order = chainOrder(name, ran.map { it.changes.persistOrder })
-        val owner = ownerOf(ex, ran, rows, final, order, chain.isOneUnit)
-        // each unit is dropped once, and a run drops no more units than the failed attempt listed
-        val identity = owner?.identity?.takeIf { it !in dropped && dropped.count() < attempt.listed }
-        val asked = owner?.takeIf { chain.isOneUnit || identity != null }
+        // a one-unit chain's unit answers every failure, as execute's does
+        val asked = if (chain.isOneUnit) write.ran.single() else ownerOf(ex, write)?.takeIf { owner ->
+            // each unit is dropped once, and a run drops no more units than the failed attempt listed
+            owner.identity.let { it != null && it !in dropped && dropped.count() < attempt.listed }
+        }
         // a duplicate counts under its unit only when that unit's onFailure answers it
         val duplicate = ex is UniqueUowEventRecordViolationException || ex is UniqueModelRecordViolationException
         val countedAs = asked?.uow?.name()?.takeIf { duplicate } ?: name
@@ -340,7 +343,9 @@ class UnitOfWorkExecutor(
         if (asked == null) throw ex
         val answer = withContext(PrimaryConnectionRequiredFlag) { asked.prepared.failed(ex) }
         if (chain.isOneUnit) return ChainFailure.Answered(answer)
-        val skipped = checkNotNull(identity) { "${asked.uow.label()} was asked without an identity to skip it by" }
+        val skipped = checkNotNull(asked.identity) {
+            "${asked.uow.label()} was asked without an identity to skip it by"
+        }
         dropped.drop(skipped, answer)
         logger.warn(ex) {
             "Chain $name runs again without ${asked.uow.label()}, answered by its onFailure. " +
@@ -362,15 +367,12 @@ class UnitOfWorkExecutor(
         named: (String) -> Unit,
     ): ChainAttempt<P> {
         val steps = mutableListOf<List<ChainSlot>>()
-        var listed = 0
-        var last: Changes<*>? = null
-        var guarding: Guarding? = null
+        var last: Ran<P>? = null
         val keys = ChainKeys()
         for ((index, step) in chain.steps.withIndex()) {
             // what the steps before returned: their params lambdas get it, as values to decide on
             val earlier = chain.nested(steps.map { units -> units.map { it.result } })
             val units = step.units(earlier)
-            listed += units.size
             // a then step keeps its place in every attempt; a thenEach item does not
             val place = SkipIdentity.Step(index).takeIf { step is ChainStep.One }
             steps += units.map { unit ->
@@ -378,13 +380,13 @@ class UnitOfWorkExecutor(
                 val context = InstantiationContext.External(attempt, chain.principal, run)
                 // a later unit starts from the earlier units' changes, the guarded models they changed locked
                 val handOff = last?.let { before ->
-                    checkNotNull(before.accumulator).handOff(locksOf(before, checkNotNull(guarding)))
+                    checkNotNull(before.changes.accumulator).handOff(locksOf(before.changes, before.uow.guarding()))
                 }
                 val executionContext = ExecutionContext(Clocks.fixedUTC(now), openTelemetry, handOff, context)
                 val prepared = unit.prepare(executionContext, context, earlier) { uow ->
                     if (last == null) named(uow.name())
                     checkBuiltFor(uow, context)
-                    guarding = chainGuarding(uow, guarding)
+                    checkSameGuarding(uow, last?.uow)
                     checkChainConfiguration(uow)
                 }
                 val unitName = prepared.uow.name()
@@ -402,11 +404,10 @@ class UnitOfWorkExecutor(
                     }
                 }
                 checkOutcome(prepared.uow, changes, unitName)
-                last = changes
-                Ran(prepared, rowId, changes, keyed ?: place)
+                Ran(prepared, rowId, changes, keyed ?: place).also { last = it }
             }
         }
-        return ChainAttempt(steps, listed)
+        return ChainAttempt(steps)
     }
 
     private sealed interface Attempted<out RESULT : Any> {
