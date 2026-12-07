@@ -61,7 +61,7 @@ sealed interface KafkaSecurity {
             trustStore?.properties().orEmpty()
     }
 
-    private companion object {
+    companion object {
         fun protocol(protocol: SecurityProtocol): Map<String, Any> =
             mapOf(CommonClientConfigs.SECURITY_PROTOCOL_CONFIG to protocol.name)
     }
@@ -164,7 +164,7 @@ sealed interface Sasl {
         SHA_512("SCRAM-SHA-512"),
     }
 
-    private companion object {
+    companion object {
         fun jaasConfig(loginModule: String, username: String, password: String) =
             """$loginModule required username="${username.jaasEscaped()}" password="${password.jaasEscaped()}";"""
 

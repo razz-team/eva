@@ -53,7 +53,7 @@ data class OutboxSettings(
         maxBackoff = maxBackoff,
     )
 
-    private companion object {
+    companion object {
         val DEFAULTS = OutboxConfig()
     }
 }
