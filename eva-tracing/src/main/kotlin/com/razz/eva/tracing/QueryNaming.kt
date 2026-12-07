@@ -35,10 +35,10 @@ internal object QueryNaming {
      * A select over a join reports the leftmost table of the from clause.
      */
     fun queryTarget(jooqQuery: Query?): String? = when (jooqQuery) {
-        is QOM.Insert<*> -> jooqQuery.`$into`()?.name
-        is QOM.Update<*> -> jooqQuery.`$table`()?.name
-        is QOM.Delete<*> -> jooqQuery.`$from`()?.name
-        is QOM.Merge<*> -> jooqQuery.`$into`()?.name
+        is QOM.Insert<*> -> jooqQuery.`$into`().name
+        is QOM.Update<*> -> jooqQuery.`$table`().name
+        is QOM.Delete<*> -> jooqQuery.`$from`().name
+        is QOM.Merge<*> -> jooqQuery.`$into`().name
         is Select<*> -> primaryTable(jooqQuery.`$from`().firstOrNull())
         else -> null
     }

@@ -2,6 +2,7 @@ import org.gradle.api.tasks.testing.logging.TestExceptionFormat
 import org.gradle.api.tasks.testing.logging.TestLogEvent.FAILED
 import org.gradle.api.tasks.testing.logging.TestLogEvent.STANDARD_ERROR
 import org.gradle.api.tasks.testing.logging.TestLogEvent.STANDARD_OUT
+import org.jetbrains.kotlin.gradle.dsl.ReturnValueCheckerMode
 
 plugins {
     java
@@ -66,15 +67,13 @@ tasks.compileJava {
 }
 tasks.compileKotlin {
     compilerOptions {
-        apiVersion = org.jetbrains.kotlin.gradle.dsl.KotlinVersion.KOTLIN_2_2
-        languageVersion = org.jetbrains.kotlin.gradle.dsl.KotlinVersion.KOTLIN_2_2
         jvmTarget = org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_21
         allWarningsAsErrors = true
         freeCompilerArgs = listOf(
             "-opt-in=kotlin.RequiresOptIn",
             "-Xconsistent-data-class-copy-visibility",
-            "-Xcontext-parameters",
         )
+        returnValueCheckerMode = ReturnValueCheckerMode.Disabled
     }
 }
 tasks.compileTestJava {
@@ -82,10 +81,9 @@ tasks.compileTestJava {
 }
 tasks.compileTestKotlin {
     compilerOptions {
-        apiVersion = org.jetbrains.kotlin.gradle.dsl.KotlinVersion.KOTLIN_2_2
-        languageVersion = org.jetbrains.kotlin.gradle.dsl.KotlinVersion.KOTLIN_2_2
         jvmTarget = org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_21
-        freeCompilerArgs = listOf("-opt-in=kotlin.RequiresOptIn", "-Xcontext-parameters")
+        freeCompilerArgs = listOf("-opt-in=kotlin.RequiresOptIn")
+        returnValueCheckerMode = ReturnValueCheckerMode.Disabled
     }
 }
 tasks.compileTestFixturesJava {
@@ -94,10 +92,9 @@ tasks.compileTestFixturesJava {
 }
 tasks.compileTestFixturesKotlin {
     compilerOptions {
-        apiVersion = org.jetbrains.kotlin.gradle.dsl.KotlinVersion.KOTLIN_2_2
-        languageVersion = org.jetbrains.kotlin.gradle.dsl.KotlinVersion.KOTLIN_2_2
         jvmTarget = org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_21
-        freeCompilerArgs = listOf("-Xcontext-parameters")
+        freeCompilerArgs = listOf()
+        returnValueCheckerMode = ReturnValueCheckerMode.Disabled
     }
 }
 

@@ -36,6 +36,9 @@ import org.jetbrains.kotlin.compiler.plugin.ExperimentalCompilerApi
 import java.io.OutputStream
 import java.time.Instant.ofEpochMilli
 
+// Params for the units compiled at runtime by a probe; public so that the probe module can see them.
+object ProbeParams : UowParams<ProbeParams>
+
 internal class FamilyDsl(private val dsl: ChangesDsl) {
 
     fun <MID, E, M> add(model: M): M
@@ -377,31 +380,29 @@ class WrappingUnitOfWorkSpec : FunSpec({
                     import com.razz.eva.domain.TestModel.Factory.createdTestModel
                     import com.razz.eva.uow.ExecutionContext
                     import com.razz.eva.uow.TestPrincipal
-                    import com.razz.eva.uow.UowParams
                     import com.razz.eva.uow.WrappingUnitOfWork
                     import com.razz.eva.uow.composable.ChangesDsl
                     import com.razz.eva.uow.composable.ComposableUow
                     import com.razz.eva.uow.composable.NotComposableUow
+                    import com.razz.eva.uow.composable.ProbeParams
                     import com.razz.eva.uow.composable.UnitOfWork
 
-                    object Params : UowParams<Params>
-
                     abstract class NeverChild(executionContext: ExecutionContext) :
-                        WrappingUnitOfWork<TestPrincipal, Params, String, ChangesDsl>(executionContext),
+                        WrappingUnitOfWork<TestPrincipal, ProbeParams, String, ChangesDsl>(executionContext),
                         NotComposableUow {
                         final override fun wrap(dsl: ChangesDsl) = dsl
                     }
 
                     @Suppress("INCONSISTENT_TYPE_PARAMETER_VALUES")
                     class DualChild(executionContext: ExecutionContext) : NeverChild(executionContext), ComposableUow {
-                        override suspend fun tryPerform(principal: TestPrincipal, params: Params) =
+                        override suspend fun tryPerform(principal: TestPrincipal, params: ProbeParams) =
                             changes { add(createdTestModel("dual", 1)).let { "child" } }
                     }
 
                     class ParentUow(executionContext: ExecutionContext) :
-                        UnitOfWork<TestPrincipal, Params, String>(executionContext) {
-                        override suspend fun tryPerform(principal: TestPrincipal, params: Params) = changes {
-                            execute({ ctx -> DualChild(ctx) }, principal) { Params }
+                        UnitOfWork<TestPrincipal, ProbeParams, String>(executionContext) {
+                        override suspend fun tryPerform(principal: TestPrincipal, params: ProbeParams) = changes {
+                            execute({ ctx -> DualChild(ctx) }, principal) { ProbeParams }
                         }
                     }
                     """.trimIndent(),
@@ -417,10 +418,8 @@ class WrappingUnitOfWorkSpec : FunSpec({
         @Suppress("UNCHECKED_CAST")
         val parent = compiled.classLoader.loadClass("probe.ParentUow")
             .getConstructor(ExecutionContext::class.java)
-            .newInstance(executionContext) as BaseUnitOfWork<TestPrincipal, UowParams<Nothing>, String, *>
-        @Suppress("UNCHECKED_CAST")
-        val params = compiled.classLoader.loadClass("probe.Params").getField("INSTANCE").get(null) as UowParams<Nothing>
-        shouldThrow<IllegalStateException> { parent.tryPerform(TestPrincipal, params) }.message shouldBe
+            .newInstance(executionContext) as BaseUnitOfWork<TestPrincipal, ProbeParams, String, *>
+        shouldThrow<IllegalStateException> { parent.tryPerform(TestPrincipal, ProbeParams) }.message shouldBe
             "DualChild is not composable: a composable parent executes only a unit of work that implements " +
             "ComposableUow"
     }
