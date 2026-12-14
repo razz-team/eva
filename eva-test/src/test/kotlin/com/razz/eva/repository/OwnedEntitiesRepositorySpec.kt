@@ -20,6 +20,7 @@ import com.razz.eva.domain.Version.Companion.version
 import com.razz.eva.persistence.PersistenceException.ConnectionException
 import com.razz.eva.persistence.executor.QueryExecutor
 import com.razz.eva.test.repository.RepositorySpec
+import com.razz.eva.test.repository.WritableModelRepository
 import com.razz.eva.test.schema.Tables.DEPARTMENTS
 import com.razz.eva.test.schema.Tables.DEPT_BADGES
 import com.razz.eva.test.schema.enums.DepartmentsState
@@ -29,6 +30,7 @@ import io.kotest.assertions.throwables.shouldThrow
 import io.kotest.matchers.collections.shouldContainExactlyInAnyOrder
 import io.kotest.matchers.shouldBe
 import io.mockk.mockk
+import org.jooq.Condition
 import org.jooq.DSLContext
 import org.jooq.Record
 import org.jooq.Select
@@ -36,6 +38,7 @@ import org.jooq.Table
 import java.sql.SQLException
 import java.util.UUID
 import java.util.UUID.randomUUID
+import kotlin.reflect.KClass
 
 class OwnedEntitiesRepositorySpec : RepositorySpec(TestEvaRepositoryHelper, {
 
@@ -157,6 +160,18 @@ class OwnedEntitiesRepositorySpec : RepositorySpec(TestEvaRepositoryHelper, {
                     "owned.entities() to the aggregate"
             }
         }
+
+        When("A new department is added") {
+            val added = newDeptAggregate("owned-${randomUUID()}", EmployeeId(), BUBALEH)
+            val write = suspend { inTransaction { ctx -> repo.add(ctx, added) } }
+
+            Then("The write fails the same way, and nothing is stored") {
+                shouldThrow<IllegalStateException> { write() }.message shouldBe "DeptRepo.fromRecord built " +
+                    "aggregate [${added.id().stringValue()}] without the DeptBadge entities its OwnedEntitySpec " +
+                    "loads: pass owned.entities() to the aggregate"
+                DeptAggregateRepository(executor, dslContext, employeeRepo, badgeRepo).find(added.id()) shouldBe null
+            }
+        }
     }
 
     Given("An aggregate repository with no badge spec whose fromRecord asks for badges") {
@@ -171,6 +186,47 @@ class OwnedEntitiesRepositorySpec : RepositorySpec(TestEvaRepositoryHelper, {
             Then("The read fails, naming the entity class no spec loads") {
                 shouldThrow<IllegalStateException> { read() }.message shouldBe "No OwnedEntitySpec loads DeptBadge " +
                     "entities: list one in the aggregate repository's ownedEntitySpecs"
+            }
+        }
+
+        When("A new department is added") {
+            val added = newDeptAggregate("owned-${randomUUID()}", EmployeeId(), BUBALEH)
+            val write = suspend { inTransaction { ctx -> repo.add(ctx, added) } }
+
+            Then("The write fails before it commits, since no read of the department would succeed") {
+                shouldThrow<IllegalStateException> { write() }.message shouldBe "DeptRepo writes aggregate " +
+                    "[${added.id().stringValue()}], which holds DeptBadge entities no OwnedEntitySpec loads, so no " +
+                    "read of it would succeed: list one in ownedEntitySpecs"
+                DeptAggregateRepository(executor, dslContext, employeeRepo, badgeRepo).find(added.id()) shouldBe null
+            }
+        }
+    }
+
+    Given("A badge repository whose key names a badge in every department") {
+        val narrow = NarrowBadges(executor, dslContext)
+        val name = "narrow-${randomUUID()}"
+        val first = storedDept(name to 1)
+        val second = storedDept(name to 1)
+
+        When("It deletes by that key, by a list of keys, and by the entity") {
+            val key = DeptBadge.Key(first, name)
+            val deletes = listOf<suspend (TransactionalContext) -> Any>(
+                { ctx -> narrow.delete(ctx, key) },
+                { ctx -> narrow.delete(ctx, listOf(key)) },
+                { ctx -> narrow.delete(ctx, DeptBadge(first, name, 1)) },
+                { ctx -> narrow.delete(ctx, listOf(DeptBadge(first, name, 1))) },
+            )
+            val failures = deletes.map { delete ->
+                runCatching { inTransaction { ctx -> delete(ctx) } }.exceptionOrNull()
+            }
+
+            Then("Each delete fails, and both departments keep their badge") {
+                failures.map { it?.message } shouldBe List(4) {
+                    "A DeptBadge key deleted 2 rows: an owned entity's key names exactly one row of its table, so it " +
+                        "includes the owner's id"
+                }
+                badgeRepo.listByDepartment(first) shouldBe listOf(DeptBadge(first, name, 1))
+                badgeRepo.listByDepartment(second) shouldBe listOf(DeptBadge(second, name, 1))
             }
         }
     }
@@ -243,6 +299,45 @@ class OwnedEntitiesRepositorySpec : RepositorySpec(TestEvaRepositoryHelper, {
         }
     }
 
+    Given("A writable model repository for departments") {
+        val repo = DeptAggregateRepository(executor, dslContext, employeeRepo, badgeRepo)
+        @Suppress("UNCHECKED_CAST")
+        val aggregateClass = DeptAggregate::class as KClass<DeptAggregate<List<Employee>>>
+        val repos = ModelRepos(aggregateClass hasRepo repo)
+        val writable = WritableModelRepository(TestEvaRepositoryHelper.txnManager, clock, repos)
+        val other = newDeptAggregate("owned-${randomUUID()}", EmployeeId(), BUBALEH)
+        val bare = newDeptAggregate("owned-${randomUUID()}", EmployeeId(), BUBALEH)
+        val awarded = newDeptAggregate("owned-${randomUUID()}", EmployeeId(), BUBALEH)
+            .let { it.award(DeptBadge(it.id(), "gold", 1)) }
+        fun refusal(dept: DeptAggregate<*>) = "Aggregate [${dept.id().stringValue()}] holds DeptBadge entities with " +
+            "changes, which a repository does not write: write it through a unit of work"
+
+        When("It adds a department that holds no badge") {
+            writable.add(bare)
+
+            Then("The department is stored") {
+                checkNotNull(repo.find(bare.id())).badges.toList() shouldBe listOf()
+            }
+        }
+
+        When("It adds, or updates, a department whose badges changed") {
+            val added = runCatching { writable.add(awarded) }.exceptionOrNull()
+            val batch = runCatching { writable.add(listOf(other, awarded)) }.exceptionOrNull()
+            val stored = checkNotNull(repo.find(storedDept()))
+            val updated = runCatching { writable.update(stored.award(DeptBadge(stored.id(), "gold", 1))) }
+                .exceptionOrNull()
+
+            Then("Each write is refused, and nothing is stored") {
+                added?.message shouldBe refusal(awarded)
+                batch?.message shouldBe refusal(awarded)
+                updated?.message shouldBe refusal(stored)
+                repo.find(awarded.id()) shouldBe null
+                repo.find(other.id()) shouldBe null
+                checkNotNull(repo.find(stored.id())).version() shouldBe V1
+            }
+        }
+    }
+
     Given("New departments that hold badges, added and updated through the repository") {
         val repo = DeptAggregateRepository(executor, dslContext, employeeRepo, badgeRepo)
         fun newDept(level: Int): DeptAggregate<List<Employee>> {
@@ -258,11 +353,12 @@ class OwnedEntitiesRepositorySpec : RepositorySpec(TestEvaRepositoryHelper, {
                 repo.update(ctx, renamed.award(DeptBadge(added.id(), "silver", 2)))
             }
 
-            Then("Each write returns a stored department that holds what it wrote") {
+            Then("Each write stores the root only, and returns it holding its badges as a unit of work would") {
                 added.version() shouldBe V1
                 badges(added) shouldBe listOf(DeptBadge(added.id(), "gold", 1))
                 updated.version() shouldBe version(2)
                 badges(updated) shouldBe listOf(DeptBadge(added.id(), "gold", 1), DeptBadge(added.id(), "silver", 2))
+                badgeRepo.listByDepartment(added.id()) shouldBe listOf()
             }
         }
 
@@ -272,7 +368,8 @@ class OwnedEntitiesRepositorySpec : RepositorySpec(TestEvaRepositoryHelper, {
                 repo.update(ctx, added.map { it.award(DeptBadge(it.id(), "silver", 5)) })
             }
 
-            Then("Each write returns stored departments that hold what they wrote") {
+            Then("Each write stores the roots only, and returns them holding their badges as a unit of work would") {
+                added.map { badgeRepo.listByDepartment(it.id()) } shouldBe listOf(listOf(), listOf())
                 added.map { it.version() } shouldBe listOf(V1, V1)
                 added.map { badges(it).map(DeptBadge::level) } shouldBe listOf(listOf(1), listOf(2))
                 updated.map { it.version() } shouldBe listOf(version(2), version(2))
@@ -291,6 +388,21 @@ private fun dept(
     DepartmentId(record.id), record.name, EmployeeId(record.boss), record.headcount, Ration.valueOf(record.ration),
     listOf<Employee>(), badges, state,
 )
+
+// A badge repository whose key condition names the badge only, so a key matches that badge in every department.
+private class NarrowBadges(
+    executor: QueryExecutor,
+    dslContext: DSLContext,
+) : JooqOwnedEntityRepository<DeptBadge, DeptBadge.Key, DeptBadgesRecord>(
+    executor, dslContext, DEPT_BADGES, DeptBadge::class,
+) {
+    override fun toRecord(entity: DeptBadge) = DeptBadgesRecord(entity.departmentId.id, entity.name, entity.level)
+
+    override fun fromRecord(record: DeptBadgesRecord) =
+        DeptBadge(DepartmentId(record.departmentId), record.name, record.level)
+
+    override fun keyCondition(key: DeptBadge.Key): Condition = DEPT_BADGES.NAME.eq(key.name)
+}
 
 // An aggregate repository of departments whose fromRecord the spec writes, with the entity specs it lists.
 private class DeptRepo(

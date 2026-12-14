@@ -55,6 +55,11 @@ class OwnedEntitiesSpec : FunSpec({
         loaded shouldNotBe loadedOwnedEntities(badge("gold", 2))
     }
 
+    test("a holder prints its entity class and its size, never its entities") {
+        val holder = OwnedEntities.none<DeptBadge, DeptBadge.Key>() + badge("gold", 1) + badge("silver", 2)
+        holder.toString() shouldBe "OwnedEntities(DeptBadge, size = 2)"
+    }
+
     test("a loaded holder refuses two entities under one key") {
         shouldThrow<IllegalStateException> {
             loadedOwnedEntities(badge("gold", 1), badge("gold", 2))

@@ -6,7 +6,8 @@ import kotlin.reflect.KClass
 inline fun <reified E : OwnedEntity<*, K>, K : EntityKey<E>> loadedOwnedEntities(vararg entities: E): OwnedEntities<E, K> =
     loadedOwnedEntities(E::class, entities.toList())
 
-fun <E : OwnedEntity<*, K>, K : EntityKey<E>> loadedOwnedEntities(
+@PublishedApi
+internal fun <E : OwnedEntity<*, K>, K : EntityKey<E>> loadedOwnedEntities(
     entityClass: KClass<E>,
     entities: List<E>,
 ): OwnedEntities<E, K> = OwnedEntities.loaded(entityClass, entities)

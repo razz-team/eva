@@ -77,6 +77,10 @@ abstract class JooqAggregateRepository<ID, MID, A, AE, R>(
         owned: Owned,
     ): A
 
+    /**
+     * Writes the root only, and returns it with its owned entities as if they were written: a unit of work writes them,
+     * after this, from what the holders changed.
+     */
     override suspend fun <ME : A> add(context: TransactionalContext, model: ME): ME {
         val record = persistRecord(context, model)
         return written(record, model)
@@ -87,6 +91,10 @@ abstract class JooqAggregateRepository<ID, MID, A, AE, R>(
         return records.mapIndexed { idx, record -> written(record, models[idx]) }
     }
 
+    /**
+     * Writes the root only, and returns it with its owned entities as if they were written: a unit of work writes them,
+     * after this, from what the holders changed.
+     */
     override suspend fun <ME : A> update(context: TransactionalContext, model: ME): ME {
         val record = updateRecord(context, model)
         return written(record, model)
@@ -119,6 +127,13 @@ abstract class JooqAggregateRepository<ID, MID, A, AE, R>(
 
     // The model as stored once written: its owned entities as written, so a later write of it changes none of them.
     private fun <ME : A> written(record: R, model: ME): ME {
+        for (holder in model.ownedEntities()) {
+            check(ownedEntitySpecs.any { it.entityClass == holder.entityClass }) {
+                "${this::class.simpleName} writes aggregate [${model.id().stringValue()}], which holds " +
+                    "${holder.entityClass.simpleName} entities no OwnedEntitySpec loads, so no read of it would " +
+                    "succeed: list one in ownedEntitySpecs"
+            }
+        }
         val entities = model.ownedEntities().associate<_, KClass<*>, _> { it.entityClass to it.rebased() }
         val owned = Owned(model.ownedModels(), entities)
         @Suppress("UNCHECKED_CAST")

@@ -1,5 +1,6 @@
 package com.razz.eva.uow.func
 
+import com.razz.eva.domain.DepartmentId
 import com.razz.eva.domain.DeptAggregate
 import com.razz.eva.domain.DeptAggregate.Companion.newDeptAggregate
 import com.razz.eva.domain.DeptBadge
@@ -16,6 +17,7 @@ import com.razz.eva.persistence.executor.QueryExecutor
 import com.razz.eva.repository.DeptAggregateRepository
 import com.razz.eva.repository.DeptBadgeRepository
 import com.razz.eva.repository.EntityRepos
+import com.razz.eva.repository.JooqOwnedEntityRepository
 import com.razz.eva.repository.ModelRepos
 import com.razz.eva.repository.TagRepository
 import com.razz.eva.repository.hasEntityRepo
@@ -50,6 +52,9 @@ import io.kotest.matchers.shouldBe
 import io.kotest.matchers.string.shouldStartWith
 import io.opentelemetry.api.OpenTelemetry
 import kotlinx.serialization.Serializable
+import com.razz.eva.test.schema.Tables.DEPT_BADGES
+import com.razz.eva.test.schema.tables.records.DeptBadgesRecord
+import org.jooq.Condition
 import org.jooq.DMLQuery
 import org.jooq.DSLContext
 import org.jooq.Field
@@ -70,13 +75,17 @@ class OwnedEntitiesPersistenceSpec : PersistenceBaseSpec({
     val aggregateRepo = DeptAggregateRepository(module.queryExecutor, module.dslContext, module.employeeRepo, badgeRepo)
     @Suppress("UNCHECKED_CAST")
     val aggregateClass = DeptAggregate::class as KClass<DeptAggregate<List<Employee>>>
-    val uowx = UnitOfWorkExecutor(
+    fun executor(badges: JooqOwnedEntityRepository<DeptBadge, DeptBadge.Key, DeptBadgesRecord>) = UnitOfWorkExecutor(
         factories = listOf(),
         persisting = Persisting(
             transactionManager = module.transactionManager,
-            modelRepos = ModelRepos(aggregateClass hasRepo aggregateRepo, Employee::class hasRepo module.employeeRepo),
+            modelRepos = ModelRepos(
+                aggregateClass hasRepo
+                    DeptAggregateRepository(module.queryExecutor, module.dslContext, module.employeeRepo, badges),
+                Employee::class hasRepo module.employeeRepo,
+            ),
             entityRepos = EntityRepos(
-                DeptBadge::class hasEntityRepo badgeRepo,
+                DeptBadge::class hasEntityRepo badges,
                 Tag::class hasEntityRepo TagRepository(module.queryExecutor, module.dslContext),
             ),
             eventRepository = module.eventRepository,
@@ -85,6 +94,7 @@ class OwnedEntitiesPersistenceSpec : PersistenceBaseSpec({
         clock = module.clock,
         openTelemetry = OpenTelemetry.noop(),
     )
+    val uowx = executor(badgeRepo)
     fun <R : Any> unit(name: String, order: PersistOrder, block: suspend ChangesDsl.() -> R) =
         { ctx: ExecutionContext -> Block(ctx, name, order, block) }
     suspend fun <R : Any> perform(name: String, order: PersistOrder, block: suspend ChangesDsl.() -> R): R =
@@ -244,6 +254,30 @@ class OwnedEntitiesPersistenceSpec : PersistenceBaseSpec({
             Then("The unit is refused") {
                 shouldThrow<IllegalArgumentException> { attempt() }.message shouldBe "DeptBadge is owned by an " +
                     "aggregate: change it through the aggregate"
+            }
+        }
+    }
+
+    Given("Two departments that hold a badge of one name, and a badge repository whose key names the badge only") {
+        val name = "narrow-${randomUUID()}"
+        val first = seeded(name to 1)
+        val second = seeded(name to 1)
+        val narrow = executor(NarrowBadges(module.queryExecutor, module.dslContext))
+
+        When("A unit of work revokes the badge of the first department") {
+            val attempt = suspend {
+                narrow.execute(TestPrincipal, unit("NarrowRevoke", Registration) { update(first) { revoke(name) } }) {
+                    DummyUow.Params
+                }
+            }
+
+            Then("The delete fails, and both departments keep their badge and their version") {
+                shouldThrow<IllegalStateException> { attempt() }.message shouldBe "A DeptBadge key deleted 2 rows: " +
+                    "an owned entity's key names exactly one row of its table, so it includes the owner's id"
+                stored(first) shouldBe listOf(name to 1)
+                stored(second) shouldBe listOf(name to 1)
+                reload(first).version() shouldBe version(1)
+                reload(second).version() shouldBe version(1)
             }
         }
     }
@@ -637,6 +671,21 @@ private class AwardHanded(
     override suspend fun tryPerform(principal: TestPrincipal, params: ChildParams) = changes {
         update(dept()) { award(DeptBadge(id(), "bronze", 3)) }
     }
+}
+
+// A badge repository whose key condition names the badge only, so a key matches that badge in every department.
+private class NarrowBadges(
+    executor: QueryExecutor,
+    dslContext: DSLContext,
+) : JooqOwnedEntityRepository<DeptBadge, DeptBadge.Key, DeptBadgesRecord>(
+    executor, dslContext, DEPT_BADGES, DeptBadge::class,
+) {
+    override fun toRecord(entity: DeptBadge) = DeptBadgesRecord(entity.departmentId.id, entity.name, entity.level)
+
+    override fun fromRecord(record: DeptBadgesRecord) =
+        DeptBadge(DepartmentId(record.departmentId), record.name, record.level)
+
+    override fun keyCondition(key: DeptBadge.Key): Condition = DEPT_BADGES.NAME.eq(key.name)
 }
 
 // Records each write statement the badge repository runs, inlined, in run order.

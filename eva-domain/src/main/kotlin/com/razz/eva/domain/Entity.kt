@@ -28,8 +28,8 @@ abstract class DeletableEntity : UpdatableEntity()
 
 /**
  * An entity an [Aggregate] owns. It is loaded with its root, held in an [OwnedEntities], and written only when its
- * root is added or updated. [ownerId] is the id of that root, and [key] its identity within the root: its repository
- * finds its row by the key alone.
+ * root is added or updated. [ownerId] is the id of that root. [key] names exactly one row of the entity's table, so it
+ * includes the owner's id: its repository finds the row by the key alone.
  */
 abstract class OwnedEntity<MID : ModelId<out Comparable<*>>, K : EntityKey<*>> : DeletableEntity() {
 

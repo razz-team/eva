@@ -3,6 +3,7 @@ package com.razz.eva.repository
 import com.razz.eva.domain.DepartmentEvent
 import com.razz.eva.domain.DepartmentId
 import com.razz.eva.domain.DeptAggregate
+import com.razz.eva.domain.DeptBadge
 import com.razz.eva.domain.Employee
 import com.razz.eva.domain.EmployeeId
 import com.razz.eva.domain.ModelState.PersistentState
@@ -12,6 +13,7 @@ import com.razz.eva.test.schema.Tables.DEPARTMENTS
 import com.razz.eva.test.schema.Tables.DEPT_BADGES
 import com.razz.eva.test.schema.enums.DepartmentsState
 import com.razz.eva.test.schema.tables.records.DepartmentsRecord
+import com.razz.eva.test.schema.tables.records.DeptBadgesRecord
 import org.jooq.DSLContext
 import java.util.UUID
 
@@ -19,7 +21,7 @@ class DeptAggregateRepository(
     queryExecutor: QueryExecutor,
     dslContext: DSLContext,
     employeeRepo: EmployeeRepository,
-    badgeRepo: DeptBadgeRepository,
+    badgeRepo: JooqOwnedEntityRepository<DeptBadge, DeptBadge.Key, DeptBadgesRecord>,
 ) : JooqAggregateRepository<
     UUID,
     DepartmentId,

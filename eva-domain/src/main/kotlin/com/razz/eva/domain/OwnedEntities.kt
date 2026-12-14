@@ -91,4 +91,6 @@ internal class OwnedEntityChanges<E : OwnedEntity<*, K>, K : EntityKey<E>>(
     val deleted: List<K>,
     val updated: List<E>,
     val added: List<E>,
-)
+) {
+    val isEmpty: Boolean = deleted.isEmpty() && updated.isEmpty() && added.isEmpty()
+}

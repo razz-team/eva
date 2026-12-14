@@ -33,7 +33,7 @@ class OwnedEntityChangesSpec : FunSpec({
     val executionContext = ExecutionContext(fixedUTC(millisUTC().instant()), OpenTelemetry.noop())
     fun stored(vararg badges: Pair<String, Int>): DeptAggregate<List<Employee>> {
         val id = randomDepartmentId()
-        val held = loadedOwnedEntities(DeptBadge::class, badges.map { (name, level) -> DeptBadge(id, name, level) })
+        val held = loadedOwnedEntities(*badges.map { (name, level) -> DeptBadge(id, name, level) }.toTypedArray())
         return DeptAggregate(id, "Dept $id", EmployeeId(), 1, BUBALEH, listOf(), held, persistentState(V1, null))
     }
     fun badge(dept: DeptAggregate<*>, name: String, level: Int) = DeptBadge(dept.id(), name, level)

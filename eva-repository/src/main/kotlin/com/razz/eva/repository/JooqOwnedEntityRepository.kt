@@ -13,18 +13,40 @@ import kotlin.reflect.KClass
 
 /**
  * The repository of an [OwnedEntity]. An owned entity's identity is its key, so [entityCondition] is [keyCondition]
- * over [OwnedEntity.key]: an update or a delete finds the row the key names, whatever else the entity holds.
+ * over [OwnedEntity.key]: an update or a delete finds the row the key names, whatever else the entity holds. A key
+ * that names more than one row fails the write, and its transaction rolls back.
  * [EntityRepos] refuses an owned entity class registered with any other repository, and a [JooqAggregateRepository]
  * loads the entities through an [OwnedEntitySpec] that names this repository.
  */
+@Suppress("INAPPLICABLE_JVM_NAME")
 abstract class JooqOwnedEntityRepository<E : OwnedEntity<*, K>, K : EntityKey<E>, R : BaseEntityRecord>(
-    queryExecutor: QueryExecutor,
-    dslContext: DSLContext,
+    private val queryExecutor: QueryExecutor,
+    private val dslContext: DSLContext,
     private val table: Table<R>,
     internal val entityClass: KClass<E>,
 ) : JooqKeyDeletableEntityRepository<E, K, R>(queryExecutor, dslContext, table) {
 
     final override fun entityCondition(entity: E): Condition = keyCondition(entity.key())
+
+    // An update of more rows than one fails already; a delete would remove another root's rows without its version.
+    final override suspend fun delete(context: TransactionalContext, key: K): Boolean {
+        val deleted = queryExecutor.executeQuery(dslContext, dslContext.deleteFrom(table).where(keyCondition(key)))
+        check(deleted <= 1) {
+            "A ${entityClass.simpleName} key deleted $deleted rows: an owned entity's key names exactly one row of " +
+                "its table, so it includes the owner's id"
+        }
+        return deleted == 1
+    }
+
+    @JvmName("deleteByKeys")
+    final override suspend fun delete(context: TransactionalContext, keys: List<K>): Int =
+        keys.count { delete(context, it) }
+
+    final override suspend fun delete(context: TransactionalContext, entity: E): Boolean =
+        delete(context, entity.key())
+
+    final override suspend fun delete(context: TransactionalContext, entities: List<E>): Int =
+        delete(context, entities.map { it.key() })
 
     /**
      * The rows [condition] selects, rendered and run with the aggregate repository's DSLContext and executor, so the

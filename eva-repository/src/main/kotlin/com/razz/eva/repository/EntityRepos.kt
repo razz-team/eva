@@ -24,7 +24,7 @@ class EntityRepos(
     private val classToRepo = repos
         .flatMap { it.withSealedSubclasses() }.associate { it.toPair() }
 
-    // An owned entity is written by key, through the repository its aggregate repository loads it with.
+    // An owned entity is written by key, so its class needs a repository whose writes go by key.
     init {
         for ((entityClass, repository) in classToRepo) {
             val owned = OwnedEntity::class.java.isAssignableFrom(entityClass.java)
