@@ -66,7 +66,8 @@ class GuardedChangesDsl<PF : Proof<*, *>> internal constructor(
 
     /**
      * Adds a new entity, as the composable `add(entity)` does. An entity has no guarded type, so this asks for no
-     * proof. The block has no `update` or `delete` of an entity: those go through a child run with [execute].
+     * proof. The block has no `update` or `delete` of an entity: those go through a child run with [execute]. An
+     * [com.razz.eva.domain.OwnedEntity] is refused: it is written through its aggregate, which `update` guards.
      */
     fun <E : CreatableEntity> add(entity: E): E = dsl.add(entity)
 

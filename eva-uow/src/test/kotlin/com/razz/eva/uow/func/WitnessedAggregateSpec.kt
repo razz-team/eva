@@ -16,6 +16,7 @@ import com.razz.eva.domain.ModelState.NewState.Companion.newState
 import com.razz.eva.domain.Name
 import com.razz.eva.domain.Ration.BUBALEH
 import com.razz.eva.repository.DeptAggregateRepository
+import com.razz.eva.repository.DeptBadgeRepository
 import com.razz.eva.repository.EntityRepos
 import com.razz.eva.repository.ModelRepos
 import com.razz.eva.repository.hasRepo
@@ -37,7 +38,10 @@ import kotlin.reflect.KClass
 class WitnessedAggregateSpec : PersistenceBaseSpec({
 
     Given("Department aggregates whose employee is created by a witnessed factory") {
-        val aggregateRepo = DeptAggregateRepository(module.queryExecutor, module.dslContext, module.employeeRepo)
+        val aggregateRepo = DeptAggregateRepository(
+            module.queryExecutor, module.dslContext, module.employeeRepo,
+            DeptBadgeRepository(module.queryExecutor, module.dslContext),
+        )
         @Suppress("UNCHECKED_CAST")
         val aggregateClass = DeptAggregate::class as KClass<DeptAggregate<List<Employee>>>
         val uowx = UnitOfWorkExecutor(

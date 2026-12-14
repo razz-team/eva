@@ -1074,7 +1074,7 @@ class ChangesSpec : BehaviorSpec({
         id: DepartmentId,
         modelState: ModelState<DepartmentId, DepartmentEvent>,
         ownedModels: List<Model<*, *>> = listOf(),
-    ) : Aggregate<DepartmentId, DepartmentEvent>(id, modelState, ownedModels)
+    ) : Aggregate<DepartmentId, DepartmentEvent>(id, modelState, ownedModels, listOf())
 }
 
 private data class BoxId(override val id: java.util.UUID) : com.razz.eva.domain.ModelId<java.util.UUID>
@@ -1088,4 +1088,4 @@ private class Box(
     id: BoxId,
     modelState: com.razz.eva.domain.ModelState<BoxId, BoxEvent>,
     dept: DeptAggregate<List<Employee>>,
-) : com.razz.eva.domain.Aggregate<BoxId, BoxEvent>(id, modelState, listOf(dept))
+) : com.razz.eva.domain.Aggregate<BoxId, BoxEvent>(id, modelState, listOf(dept), listOf())

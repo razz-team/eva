@@ -267,4 +267,15 @@ sealed class DepartmentEvent(
         val employeeId: EmployeeId,
         val newHeadcount: Int
     ) : DepartmentEvent(departmentId), ModelEvent<DepartmentId>
+
+    data class BadgeAwarded(
+        val departmentId: DepartmentId,
+        val name: String,
+        val level: Int
+    ) : DepartmentEvent(departmentId), ModelEvent<DepartmentId>
+
+    data class BadgeRevoked(
+        val departmentId: DepartmentId,
+        val name: String
+    ) : DepartmentEvent(departmentId), ModelEvent<DepartmentId>
 }

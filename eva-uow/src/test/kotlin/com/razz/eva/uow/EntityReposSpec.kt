@@ -1,18 +1,29 @@
 package com.razz.eva.uow
 
+import com.razz.eva.domain.DepartmentId
+import com.razz.eva.domain.DepartmentId.Companion.randomDepartmentId
+import com.razz.eva.domain.DeptBadge
 import com.razz.eva.domain.EmployeeId
+import com.razz.eva.domain.EntityKey
+import com.razz.eva.domain.OwnedEntity
 import com.razz.eva.domain.Ration
 import com.razz.eva.domain.RationAllocation
 import com.razz.eva.domain.Tag
+import com.razz.eva.repository.DeptBadgeRepository
 import com.razz.eva.repository.EntityRepos
+import com.razz.eva.repository.EntityRepository
 import com.razz.eva.repository.EntityRepositoryNotFoundException
+import com.razz.eva.repository.JooqOwnedEntityRepository
 import com.razz.eva.repository.KeyDeletable
 import com.razz.eva.repository.RationAllocationRepository
 import com.razz.eva.repository.TagRepository
 import com.razz.eva.repository.hasEntityRepo
+import com.razz.eva.test.schema.Tables.DEPT_BADGES
+import com.razz.eva.test.schema.tables.records.DeptBadgesRecord
 import io.kotest.assertions.throwables.shouldThrow
 import io.kotest.core.spec.style.BehaviorSpec
 import io.kotest.matchers.shouldBe
+import io.kotest.matchers.string.shouldEndWith
 import io.kotest.matchers.types.shouldBeInstanceOf
 import io.mockk.mockk
 import java.time.LocalDate
@@ -168,4 +179,80 @@ class EntityReposSpec : BehaviorSpec({
             }
         }
     }
+
+    Given("Owned entity classes and their repositories") {
+        val badgeRepo = DeptBadgeRepository(mockk(), mockk())
+        val medalRepo = object : JooqOwnedEntityRepository<Medal, Medal.Key, DeptBadgesRecord>(
+            mockk(), mockk(), DEPT_BADGES, Medal::class,
+        ) {
+            override fun toRecord(entity: Medal) = error("not written")
+            override fun fromRecord(record: DeptBadgesRecord) = error("not read")
+            override fun keyCondition(key: Medal.Key) = error("not written")
+        }
+
+        When("An owned class is registered with its JooqOwnedEntityRepository") {
+            val entityRepos = EntityRepos(DeptBadge::class hasEntityRepo badgeRepo)
+
+            Then("Every lookup finds it") {
+                val badge = DeptBadge(randomDepartmentId(), "gold", 1)
+                entityRepos.repoFor(badge) shouldBe badgeRepo
+                entityRepos.deletableRepoFor(badge) shouldBe badgeRepo
+                entityRepos.keyDeletableRepoFor<DeptBadge, DeptBadge.Key>(DeptBadge::class) shouldBe badgeRepo
+            }
+        }
+
+        When("An owned class is registered with a plain repository") {
+            val register = { EntityRepos(DeptBadge::class hasEntityRepo mockk<EntityRepository<DeptBadge>>()) }
+
+            Then("EntityRepos refuses it") {
+                shouldThrow<IllegalStateException> { register() }.message shouldBe "DeptBadge is owned by an " +
+                    "aggregate, and is registered with a repository that is not a JooqOwnedEntityRepository: " +
+                    "register a JooqOwnedEntityRepository for it"
+            }
+        }
+
+        When("A sealed owned class is registered with a plain repository") {
+            val register = { EntityRepos(Medal::class hasEntityRepo mockk<EntityRepository<Medal>>()) }
+
+            Then("EntityRepos refuses it, for its subclasses too") {
+                shouldThrow<IllegalStateException> { register() }.message shouldEndWith "Medal is owned by an " +
+                    "aggregate, and is registered with a repository that is not a JooqOwnedEntityRepository: " +
+                    "register a JooqOwnedEntityRepository for it"
+            }
+        }
+
+        When("A sealed owned class is registered with its JooqOwnedEntityRepository") {
+            val entityRepos = EntityRepos(Medal::class hasEntityRepo medalRepo)
+
+            Then("Its subclasses find it") {
+                entityRepos.repoFor(GoldMedal(randomDepartmentId())) shouldBe medalRepo
+                entityRepos.repoFor(SilverMedal(randomDepartmentId())) shouldBe medalRepo
+            }
+        }
+
+        When("A JooqOwnedEntityRepository is registered for a subclass of its entity class only") {
+            val register = { EntityRepos(GoldMedal::class hasEntityRepo medalRepo) }
+
+            Then("EntityRepos refuses it") {
+                shouldThrow<IllegalStateException> { register() }.message shouldBe "A JooqOwnedEntityRepository of " +
+                    "Medal is registered, and Medal is not registered with it: register Medal::class hasEntityRepo " +
+                    "with its repository"
+            }
+        }
+    }
 })
+
+private sealed class Medal : OwnedEntity<DepartmentId, Medal.Key>() {
+
+    data class Key(val departmentId: DepartmentId, val kind: String) : EntityKey<Medal>
+}
+
+private data class GoldMedal(val departmentId: DepartmentId) : Medal() {
+    override fun ownerId() = departmentId
+    override fun key() = Key(departmentId, "gold")
+}
+
+private data class SilverMedal(val departmentId: DepartmentId) : Medal() {
+    override fun ownerId() = departmentId
+    override fun key() = Key(departmentId, "silver")
+}
