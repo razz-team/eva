@@ -14,7 +14,8 @@ import kotlin.reflect.KClass
 /**
  * The repository of an [OwnedEntity]. An owned entity's identity is its key, so [entityCondition] is [keyCondition]
  * over [OwnedEntity.key]: an update or a delete finds the row the key names, whatever else the entity holds. A key
- * that names more than one row fails the write, and its transaction rolls back.
+ * that names more than one row fails the write, and its transaction rolls back. A delete that matches no row is
+ * accepted, so a row a cascade from another owned table removed first does not fail its root's write.
  * [EntityRepos] refuses an owned entity class registered with any other repository, and a [JooqAggregateRepository]
  * loads the entities through an [OwnedEntitySpec] that names this repository.
  */

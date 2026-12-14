@@ -22,6 +22,8 @@ import com.razz.eva.repository.ModelRepos
 import com.razz.eva.repository.TagRepository
 import com.razz.eva.repository.hasEntityRepo
 import com.razz.eva.repository.hasRepo
+import com.razz.eva.test.schema.Tables.DEPT_BADGES
+import com.razz.eva.test.schema.tables.records.DeptBadgesRecord
 import com.razz.eva.uow.BaseUnitOfWork.Configuration
 import com.razz.eva.uow.ExecutionContext
 import com.razz.eva.uow.Holding.Companion.newHolding
@@ -52,8 +54,6 @@ import io.kotest.matchers.shouldBe
 import io.kotest.matchers.string.shouldStartWith
 import io.opentelemetry.api.OpenTelemetry
 import kotlinx.serialization.Serializable
-import com.razz.eva.test.schema.Tables.DEPT_BADGES
-import com.razz.eva.test.schema.tables.records.DeptBadgesRecord
 import org.jooq.Condition
 import org.jooq.DMLQuery
 import org.jooq.DSLContext

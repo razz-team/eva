@@ -205,28 +205,31 @@ class OwnedEntitiesRepositorySpec : RepositorySpec(TestEvaRepositoryHelper, {
     Given("A badge repository whose key names a badge in every department") {
         val narrow = NarrowBadges(executor, dslContext)
         val name = "narrow-${randomUUID()}"
-        val first = storedDept(name to 1)
-        val second = storedDept(name to 1)
+        val other = "narrow-${randomUUID()}"
+        val first = storedDept(name to 1, other to 2)
+        val second = storedDept(name to 1, other to 2)
 
-        When("It deletes by that key, by a list of keys, and by the entity") {
+        When("It deletes by that key, by a list of two keys, by the entity, and by a list of two entities") {
             val key = DeptBadge.Key(first, name)
             val deletes = listOf<suspend (TransactionalContext) -> Any>(
                 { ctx -> narrow.delete(ctx, key) },
-                { ctx -> narrow.delete(ctx, listOf(key)) },
+                { ctx -> narrow.delete(ctx, listOf(key, DeptBadge.Key(first, other))) },
                 { ctx -> narrow.delete(ctx, DeptBadge(first, name, 1)) },
-                { ctx -> narrow.delete(ctx, listOf(DeptBadge(first, name, 1))) },
+                { ctx -> narrow.delete(ctx, listOf(DeptBadge(first, name, 1), DeptBadge(first, other, 2))) },
             )
             val failures = deletes.map { delete ->
                 runCatching { inTransaction { ctx -> delete(ctx) } }.exceptionOrNull()
             }
 
-            Then("Each delete fails, and both departments keep their badge") {
+            Then("Each delete fails, and both departments keep their badges") {
                 failures.map { it?.message } shouldBe List(4) {
                     "A DeptBadge key deleted 2 rows: an owned entity's key names exactly one row of its table, so it " +
                         "includes the owner's id"
                 }
-                badgeRepo.listByDepartment(first) shouldBe listOf(DeptBadge(first, name, 1))
-                badgeRepo.listByDepartment(second) shouldBe listOf(DeptBadge(second, name, 1))
+                badgeRepo.listByDepartment(first) shouldContainExactlyInAnyOrder
+                    listOf(DeptBadge(first, name, 1), DeptBadge(first, other, 2))
+                badgeRepo.listByDepartment(second) shouldContainExactlyInAnyOrder
+                    listOf(DeptBadge(second, name, 1), DeptBadge(second, other, 2))
             }
         }
     }
@@ -326,11 +329,18 @@ class OwnedEntitiesRepositorySpec : RepositorySpec(TestEvaRepositoryHelper, {
             val stored = checkNotNull(repo.find(storedDept()))
             val updated = runCatching { writable.update(stored.award(DeptBadge(stored.id(), "gold", 1))) }
                 .exceptionOrNull()
+            val renamed = checkNotNull(repo.find(storedDept()))
+            val batchUpdated = runCatching {
+                val renaming = renamed.rename("renamed-${renamed.id().stringValue()}")
+                writable.update(listOf(renaming, stored.award(DeptBadge(stored.id(), "gold", 1))))
+            }.exceptionOrNull()
 
             Then("Each write is refused, and nothing is stored") {
                 added?.message shouldBe refusal(awarded)
                 batch?.message shouldBe refusal(awarded)
                 updated?.message shouldBe refusal(stored)
+                batchUpdated?.message shouldBe refusal(stored)
+                checkNotNull(repo.find(renamed.id())).version() shouldBe V1
                 repo.find(awarded.id()) shouldBe null
                 repo.find(other.id()) shouldBe null
                 checkNotNull(repo.find(stored.id())).version() shouldBe V1
