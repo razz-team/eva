@@ -34,11 +34,12 @@ class ChangesDsl internal constructor(private val changes: ChangesAccumulator) {
 
     companion object {
         internal suspend inline fun <R> changes(
+            uowName: String,
             persistOrder: PersistOrder,
             @Suppress("REDUNDANT_INLINE_SUSPEND_FUNCTION_TYPE")
             init: suspend ChangesDsl.() -> R,
         ): Changes<R> {
-            val dsl = ChangesDsl(ChangesAccumulator())
+            val dsl = ChangesDsl(ChangesAccumulator(uowName))
             val res = init(dsl)
             return dsl.changes.withResult(res, null, persistOrder)
         }

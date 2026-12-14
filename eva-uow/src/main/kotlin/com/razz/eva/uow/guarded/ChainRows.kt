@@ -11,6 +11,7 @@ import com.razz.eva.uow.Changes
 import com.razz.eva.uow.ModelChange
 import com.razz.eva.uow.PersistOrder
 import com.razz.eva.uow.PersistedRow
+import com.razz.eva.uow.checkOwnedEntityOrder
 import java.util.Collections
 import java.util.IdentityHashMap
 
@@ -20,6 +21,26 @@ internal class ChainWrite<P : Principal<*>>(val ran: List<Ran<P>>, name: String)
     val final: Changes<*> = ran.last().changes
     val order: PersistOrder = chainOrder(name, ran.map { it.changes.persistOrder })
     val rows: List<PersistedRow<*>> = rowsOf(ran, final)
+
+    init {
+        checkOwnedEntityOrders(ran)
+    }
+}
+
+/**
+ * Judges each unit of a chain by its own persist order, over the aggregates it wrote itself: the ones its changes hold
+ * as another instance than the unit before held, or that the unit before did not hold. A unit's block starts from the
+ * instances the unit before held, so a unit that only keeps what an earlier one wrote is not judged for it, and a unit
+ * refused alone is refused in any chain.
+ */
+internal fun checkOwnedEntityOrders(ran: List<Ran<*>>) {
+    var previous = mapOf<ModelId<out Comparable<*>>, ModelChange>()
+    for (unit in ran) {
+        val changes = unit.changes.modelChangesToPersist
+        val wrote = changes.filter { change -> previous[change.id].let { it == null || it.model !== change.model } }
+        checkOwnedEntityOrder(wrote, unit.changes.persistOrder, unit.uow.name())
+        previous = changes.associateBy { it.id }
+    }
 }
 
 /**

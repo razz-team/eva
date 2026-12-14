@@ -5,7 +5,10 @@ import com.razz.eva.domain.Model
 /**
  * The order in which a unit of work's model writes reach the database. It is part of the unit of work's
  * [BaseUnitOfWork.Configuration]. Model events keep registration order whatever the order is. In [Registration]
- * and [Custom] order the entity changes are written after the model changes, in registration order.
+ * and [Custom] order the entity changes are written after the model changes: first the owned entities of the
+ * aggregates the unit adds or updates, every delete, then every update, then every insert, and then the entity changes
+ * the unit registered, in registration order. A unit that adds or updates an aggregate that owns entities needs
+ * [Registration] or a [Custom] order.
  */
 sealed interface PersistOrder {
 
@@ -31,7 +34,8 @@ sealed interface PersistOrder {
 
     /**
      * No order is promised: model writes are batched per model class, updates before inserts, entity writes per
-     * entity class and kind, and the batches run in parallel where the transaction manager pipelines.
+     * entity class and kind, and the batches run in parallel where the transaction manager pipelines. A unit that
+     * adds or updates an aggregate that owns entities is refused in this order.
      */
     data object Unspecified : PersistOrder
 }

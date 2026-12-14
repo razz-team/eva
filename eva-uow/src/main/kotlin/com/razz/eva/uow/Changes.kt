@@ -8,6 +8,8 @@ import com.razz.eva.domain.Model
 import com.razz.eva.domain.UpdatableEntity
 import com.razz.eva.domain.ModelEvent
 import com.razz.eva.domain.ModelId
+import com.razz.eva.domain.OwnedEntity
+import com.razz.eva.domain.OwnedEntityChanges
 import com.razz.eva.domain.Version
 import com.razz.eva.uow.guarded.ChainOverlapException
 import kotlin.reflect.KClass
@@ -84,7 +86,9 @@ internal class ChangesAccumulator private constructor(
     private var versions: UnitVersions?,
     private val uowName: String,
 ) {
-    internal constructor() : this(LinkedHashMap(), ArrayList(), null, null, "")
+    internal constructor() : this("")
+
+    internal constructor(uowName: String) : this(LinkedHashMap(), ArrayList(), null, null, uowName)
 
     // The guarded models an earlier unit of a chain changed, each as the instance it was locked as. This block, and
     // every block started from it, registers none of them.
@@ -136,9 +140,18 @@ internal class ChangesAccumulator private constructor(
     internal fun changesAtAnotherVersion(): List<ModelChange> =
         versions?.conflicting(modelChangesToPersist) ?: listOf()
 
+    // An owned entity is written when its aggregate is: a write of its own would bypass the aggregate's version and
+    // its events, and could contradict what the aggregate holds.
+    private fun checkNotOwned(entityClass: KClass<*>) {
+        require(!OwnedEntity::class.java.isAssignableFrom(entityClass.java)) {
+            "${entityClass.simpleName} is owned by an aggregate: change it through the aggregate"
+        }
+    }
+
     internal fun <E : CreatableEntity>
     addingEntity(entity: E) {
         checkOpen()
+        checkNotOwned(entity::class)
         entityChanges.add(AddEntity(entity))
         wrote()
     }
@@ -146,6 +159,7 @@ internal class ChangesAccumulator private constructor(
     internal fun <E : UpdatableEntity>
     updatingEntity(entity: E) {
         checkOpen()
+        checkNotOwned(entity::class)
         entityChanges.add(UpdateEntity(entity))
         wrote()
     }
@@ -153,6 +167,7 @@ internal class ChangesAccumulator private constructor(
     internal fun <E : DeletableEntity>
     deletingEntity(entity: E) {
         checkOpen()
+        checkNotOwned(entity::class)
         entityChanges.add(DeleteEntity(entity))
         wrote()
     }
@@ -160,6 +175,7 @@ internal class ChangesAccumulator private constructor(
     internal fun <E : DeletableEntity, K : EntityKey<E>>
     deletingEntityByKey(key: K, entityClass: KClass<E>) {
         checkOpen()
+        checkNotOwned(entityClass)
         entityChanges.add(DeleteEntityByKey(key, entityClass))
         wrote()
     }
@@ -209,7 +225,10 @@ internal class ChangesAccumulator private constructor(
         }
         val newEvents = model.modelEvents()
         check(newEvents isSuccessorOf existing.modelEvents) {
-            if (newEvents isSameAs existing.modelEvents) {
+            if (newEvents isSameAs existing.modelEvents && model.holdsOtherEntitiesThan(existing.model)) {
+                "Aggregate [${model.id().stringValue()}] changed the entities it owns on top of the existing change " +
+                    "without raising an event: raise one in the mutator that changes them"
+            } else if (newEvents isSameAs existing.modelEvents) {
                 "No-op update for model [${model.id().stringValue()}]: no new events on top of the " +
                     "existing change. Use notChanged(...) or guard update(...)."
             } else {
@@ -339,7 +358,13 @@ internal class ChangesAccumulator private constructor(
     internal val modelChangesToPersist: List<ModelChange>
         get() = persisted ?: flattenChildModels().also { persisted = it }
 
-    internal val entityChangesToPersist: List<EntityChange> get() = entityChanges
+    /**
+     * The entity changes this block persists: first those the aggregates in [modelChangesToPersist] ask for, then the
+     * block's own, as registered. The aggregates' are listed anew on each question, from one final instance per id,
+     * so a composed child's are never counted twice.
+     */
+    internal val entityChangesToPersist: List<EntityChange>
+        get() = ownedEntityChanges(modelChangesToPersist) + entityChanges
 
     /**
      * True when the change set persists every write [model] carries: the change for its id holds [model] or a
@@ -420,6 +445,8 @@ internal class ChangesAccumulator private constructor(
                 "and a model it read and kept with notChanged(model). When there is nothing to write, return " +
                 "noChanges(result) in place of changes { }, where the unit of work's family allows it"
         }
+        // a composed child's or a chain unit's order is judged where the order its rows are written in is known
+        if (seed == null) checkOwnedEntityOrder(modelChangesToPersist, persistOrder, uowName)
         // the flatten above is kept, since nothing clears it once the accumulator is closed
         closed = true
         return AccumulatedChanges(result, resultBuilder, this, persistOrder)
@@ -597,7 +624,7 @@ internal class ChangesAccumulator private constructor(
          * that runs on its own, with no parent, starts empty.
          */
         internal fun seededFrom(handOff: HandOff?, uowName: String): ChangesAccumulator =
-            handOff?.start(uowName) ?: ChangesAccumulator()
+            handOff?.start(uowName) ?: ChangesAccumulator(uowName)
 
         private fun notStartedFromParent(uowName: String) =
             // an anonymous UoW has an empty simple name
@@ -606,6 +633,61 @@ internal class ChangesAccumulator private constructor(
                 "UnitOfWork, it is constructed with the ExecutionContext given to the factory, and its parent " +
                 "does not register from the params lambda or while the child runs"
     }
+}
+
+/**
+ * The entity changes the aggregates [changes] add or update ask for, in their order: every key they delete, then every
+ * entity they update, then every one they insert, so a key or a unique value one of them frees can be taken again, by
+ * the same aggregate or another, in the same write. A claim and a touch hold a clean aggregate, whose entities are
+ * the ones it was loaded with.
+ */
+internal fun ownedEntityChanges(changes: List<ModelChange>): List<EntityChange> {
+    val owned = changes.flatMap { change ->
+        when (change) {
+            is AddModel<*, *>, is UpdateModel<*, *> -> change.model.ownedEntityHolders().map { it.changes() }
+            is NoopModel, is TouchModel<*, *> -> listOf()
+        }
+    }
+    return owned.flatMap { it.deletes() } + owned.flatMap { it.updates() } + owned.flatMap { it.inserts() }
+}
+
+private fun Model<*, *>.ownedEntityHolders() = (this as? Aggregate<*, *>)?.ownedEntities() ?: listOf()
+
+private fun Model<*, *>.holdsOtherEntitiesThan(other: Model<*, *>) =
+    ownedEntityHolders() != other.ownedEntityHolders()
+
+private fun <E : OwnedEntity<*, K>, K : EntityKey<E>> OwnedEntityChanges<E, K>.deletes(): List<EntityChange> =
+    deleted.map { DeleteEntityByKey(it, entityClass) }
+
+private fun <E : OwnedEntity<*, K>, K : EntityKey<E>> OwnedEntityChanges<E, K>.updates(): List<EntityChange> =
+    updated.map { UpdateEntity(it) }
+
+private fun <E : OwnedEntity<*, K>, K : EntityKey<E>> OwnedEntityChanges<E, K>.inserts(): List<EntityChange> =
+    added.map { AddEntity(it) }
+
+/**
+ * Refuses [changes] that add or update an aggregate owning entities in [PersistOrder.Unspecified]. That order batches
+ * entity writes by class and kind and may run the batches in parallel, so an insert could take a key or a unique value
+ * before the delete that frees it ran. An aggregate that holds an [com.razz.eva.domain.OwnedEntities] counts even when
+ * it holds nothing, so a unit fails on its first run, not on the first run that changes an entity.
+ */
+internal fun checkOwnedEntityOrder(changes: List<ModelChange>, order: PersistOrder, uowName: String) {
+    val unordered = when (order) {
+        PersistOrder.Registration, is PersistOrder.Custom -> false
+        PersistOrder.Unspecified -> true
+    }
+    if (!unordered) return
+    val owner = changes.firstOrNull { change ->
+        when (change) {
+            is AddModel<*, *>, is UpdateModel<*, *> -> change.model.ownedEntityHolders().isNotEmpty()
+            is NoopModel, is TouchModel<*, *> -> false
+        }
+    } ?: return
+    error(
+        "${uowName.ifEmpty { "A unit of work" }} writes aggregate [${owner.id.stringValue()}], which owns entities, " +
+            "in PersistOrder.Unspecified. A unit that adds or updates an aggregate that owns entities needs " +
+            "PersistOrder.Registration or a PersistOrder.Custom.",
+    )
 }
 
 /**

@@ -117,7 +117,9 @@ class JooqRepositoryTouchSpec : FunSpec({
             randomDepartmentId(), "touched", boss, 1, BUBALEH, listOf(employee), persistentState(V1, null),
         )
         executor.expectQueryFor(stored(aggregate.id().id, 2))
-        val repo = DeptAggregateRepository(executor, dslContext, EmployeeRepository(executor, dslContext))
+        val repo = DeptAggregateRepository(
+            executor, dslContext, EmployeeRepository(executor, dslContext), DeptBadgeRepository(executor, dslContext),
+        )
         val touched = repo.touch(context, aggregate)
         val store = executor.lastExecution.shouldBeTypeOf<StoreExecuted>()
         store.jooqQuery.getSQL(INLINED).replace(Regex("\\s+"), " ") shouldBe touchSql(aggregate.id().id, "")
@@ -129,7 +131,10 @@ class JooqRepositoryTouchSpec : FunSpec({
         val aggregate = DeptAggregate(
             randomDepartmentId(), "touched", boss, 1, BUBALEH, listOf<Employee>(), persistentState(V1, null),
         )
-        val repo = DeptAggregateRepository(matchingNone, dslContext, EmployeeRepository(matchingNone, dslContext))
+        val repo = DeptAggregateRepository(
+            matchingNone, dslContext, EmployeeRepository(matchingNone, dslContext),
+            DeptBadgeRepository(matchingNone, dslContext),
+        )
         shouldThrow<StaleRecordException> { repo.touch(context, aggregate) }.modelIds shouldBe setOf(aggregate.id())
     }
 })
