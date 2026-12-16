@@ -9,7 +9,7 @@ plugins {
     kotlin("jvm")
     id("java-library")
     id("java-test-fixtures")
-    id("io.gitlab.arturbosch.detekt")
+    id("dev.detekt")
     id("org.jetbrains.kotlin.plugin.serialization")
 }
 
@@ -29,7 +29,7 @@ tasks.test {
 apply<ProjectsPlugin>()
 
 dependencies {
-    detektPlugins(libs.detekt.formatting)
+    detektPlugins(libs.detekt.ktlint.wrapper)
 
     listOf(
         libs.kotlin.bom,
@@ -73,7 +73,7 @@ tasks.compileKotlin {
             "-opt-in=kotlin.RequiresOptIn",
             "-Xconsistent-data-class-copy-visibility",
         )
-        returnValueCheckerMode = ReturnValueCheckerMode.Disabled
+        returnValueCheckerMode = ReturnValueCheckerMode.Check
     }
 }
 tasks.compileTestJava {
@@ -83,7 +83,7 @@ tasks.compileTestKotlin {
     compilerOptions {
         jvmTarget = org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_21
         freeCompilerArgs = listOf("-opt-in=kotlin.RequiresOptIn")
-        returnValueCheckerMode = ReturnValueCheckerMode.Disabled
+        returnValueCheckerMode = ReturnValueCheckerMode.Check
     }
 }
 tasks.compileTestFixturesJava {
@@ -94,7 +94,7 @@ tasks.compileTestFixturesKotlin {
     compilerOptions {
         jvmTarget = org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_21
         freeCompilerArgs = listOf()
-        returnValueCheckerMode = ReturnValueCheckerMode.Disabled
+        returnValueCheckerMode = ReturnValueCheckerMode.Check
     }
 }
 
@@ -113,8 +113,8 @@ tasks.detekt {
     jvmTarget = "18" // detekt is not ready for 21
     reports {
         html.required.set(false)
-        xml.required.set(false)
-        txt.required.set(false)
+        checkstyle.required.set(false)
+        markdown.required.set(false)
         sarif.required.set(false)
     }
 }

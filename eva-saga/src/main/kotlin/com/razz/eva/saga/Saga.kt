@@ -300,7 +300,7 @@ abstract class Saga<PRINCIPAL, PARAMS, IS, TS, SELF>(
 
     private fun countObserverFailure(sagaName: String, ex: Exception) {
         val outcome = if (ex is TimeoutCancellationException) TIMED_OUT else THREW
-        runCatching {
+        val _ = runCatching {
             logger.warn(ex) { "Saga observer failed [$sagaName] [${outcome.value}]" }
             sagaExecutionContext.recordObserverFailure(sagaName, outcome)
         }
