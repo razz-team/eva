@@ -1,8 +1,8 @@
 [versions]
-flywaydb = "13.13.0"
-detekt = "1.23.8"
+flywaydb = "13.15.0"
+detekt = "2.0.0-alpha.8"
 kotlin = "2.5.0"
-kotlinx-serialization = "1.11.0"
+kotlinx-serialization = "1.13.0"
 
 [libraries]
 # not managed by BOMs
@@ -21,10 +21,10 @@ kotlinx-coroutines-bom = { module = "org.jetbrains.kotlinx:kotlinx-coroutines-bo
 kotlinx-serialization-bom = { module = "org.jetbrains.kotlinx:kotlinx-serialization-bom", version.ref = "kotlinx-serialization" }
 
 jooq-bom = { module = "org.jooq:jooq-bom", version = "3.21.10" }
-jackson-bom = { module = "com.fasterxml.jackson:jackson-bom", version = "2.23.0" }
+jackson-bom = { module = "com.fasterxml.jackson:jackson-bom", version = "2.23.1" }
 vertx-bom = { module = "io.vertx:vertx-stack-depchain", version = "5.2.4" }
 
-micrometer-bom = { module = "io.micrometer:micrometer-bom", version = "1.17.2" }
+micrometer-bom = { module = "io.micrometer:micrometer-bom", version = "1.18.0" }
 opentelemetry-instrumentation-bom = { module = "io.opentelemetry.instrumentation:opentelemetry-instrumentation-bom", version = "2.34.0" }
 opentelemetry-instrumentation-alpha-bom = { module = "io.opentelemetry.instrumentation:opentelemetry-instrumentation-bom-alpha", version = "2.34.0-alpha" }
 
@@ -62,15 +62,15 @@ testcontainers-postgres = { module = "org.testcontainers:testcontainers-postgres
 jooq = { module = "org.jooq:jooq" }
 jooq-postgres = { module = "org.jooq:jooq-postgres-extensions" }
 
-detekt-formatting = { module = "io.gitlab.arturbosch.detekt:detekt-formatting", version.ref = "detekt" }
+detekt-ktlint-wrapper = { module = "dev.detekt:detekt-rules-ktlint-wrapper", version.ref = "detekt" }
 
 # buildSrc plugin dependencies
 kotlin-plugin = { module = "org.jetbrains.kotlin:kotlin-gradle-plugin", version.ref = "kotlin" }
-kotlin-serialization-plugin = { module = "org.jetbrains.kotlin:kotlin-serialization", version.ref = "kotlinx-serialization" }
+kotlin-serialization-plugin = { module = "org.jetbrains.kotlin:kotlin-serialization", version.ref = "kotlin" }
 
-detekt-plugin = { module = "io.gitlab.arturbosch.detekt:detekt-gradle-plugin", version.ref = "detekt" }
+detekt-plugin = { module = "dev.detekt:detekt-gradle-plugin", version.ref = "detekt" }
 dokka-plugin = { module = "org.jetbrains.dokka:dokka-gradle-plugin", version = "2.3.1" }
 maven-publish-plugin = { module = "com.vanniktech:gradle-maven-publish-plugin", version = "0.37.0" }
 
 [plugins]
-versions = { id = "com.github.ben-manes.versions", version = "0.67.0" }
+versions = { id = "io.github.ben-manes.versions", version = "0.67.0" }

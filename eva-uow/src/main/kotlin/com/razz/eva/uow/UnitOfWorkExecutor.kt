@@ -65,9 +65,9 @@ import kotlin.reflect.KClass
 infix fun <PRINCIPAL, PARAMS, RESULT, UOW> KClass<UOW>.withFactory(
     factory: (ExecutionContext) -> UOW,
 ) where PRINCIPAL : Principal<*>,
-      PARAMS : UowParams<PARAMS>,
-      UOW : BaseUnitOfWork<PRINCIPAL, PARAMS, RESULT, *>,
-      RESULT : Any =
+        PARAMS : UowParams<PARAMS>,
+        UOW : BaseUnitOfWork<PRINCIPAL, PARAMS, RESULT, *>,
+        RESULT : Any =
     ClassToUow(this, factory)
 
 class UnitOfWorkExecutor(
@@ -83,9 +83,9 @@ class UnitOfWorkExecutor(
         internal val uowClass: KClass<UOW>,
         internal val uowFactory: (ExecutionContext) -> UOW,
     ) where PRINCIPAL : Principal<*>,
-          UOW : BaseUnitOfWork<PRINCIPAL, PARAMS, RESULT, *>,
-          PARAMS : UowParams<PARAMS>,
-          RESULT : Any
+            UOW : BaseUnitOfWork<PRINCIPAL, PARAMS, RESULT, *>,
+            PARAMS : UowParams<PARAMS>,
+            RESULT : Any
 
     private val logger = KotlinLogging.logger {}
     private val classToFactory = factories.groupBy(ClassToUow<*, *, *, *>::uowClass).mapValues {
@@ -98,9 +98,9 @@ class UnitOfWorkExecutor(
         uowFactory: (ExecutionContext) -> UOW,
         params: InstantiationContext.() -> PARAMS,
     ): RESULT where PRINCIPAL : Principal<*>,
-          PARAMS : UowParams<PARAMS>,
-          RESULT : Any,
-          UOW : BaseUnitOfWork<PRINCIPAL, PARAMS, RESULT, *> {
+                    PARAMS : UowParams<PARAMS>,
+                    RESULT : Any,
+                    UOW : BaseUnitOfWork<PRINCIPAL, PARAMS, RESULT, *> {
         return execute(
             principal = principal,
             uowName = "<dynamic uow factory>",
@@ -115,9 +115,9 @@ class UnitOfWorkExecutor(
         uowFactory: (ExecutionContext) -> UOW,
         params: InstantiationContext.() -> PARAMS,
     ): RESULT where PRINCIPAL : Principal<*>,
-          PARAMS : UowParams<PARAMS>,
-          RESULT : Any,
-          UOW : BaseUnitOfWork<PRINCIPAL, PARAMS, RESULT, *> {
+                    PARAMS : UowParams<PARAMS>,
+                    RESULT : Any,
+                    UOW : BaseUnitOfWork<PRINCIPAL, PARAMS, RESULT, *> {
         val startTime = System.nanoTime()
         val uowSpan = uowSpan().apply {
             updateName(uowName)
@@ -439,9 +439,9 @@ class UnitOfWorkExecutor(
         name: String,
         uowSpan: Span,
     ): Attempted<RESULT> where PRINCIPAL : Principal<*>,
-          PARAMS : UowParams<PARAMS>,
-          RESULT : Any,
-          UOW : BaseUnitOfWork<PRINCIPAL, PARAMS, RESULT, *> {
+                               PARAMS : UowParams<PARAMS>,
+                               RESULT : Any,
+                               UOW : BaseUnitOfWork<PRINCIPAL, PARAMS, RESULT, *> {
         return when (uow.configuration().writeTxScope) {
             WriteTxScope.FLUSH -> {
                 // tryPerform stays outside the conflict handling: its persistence exceptions
@@ -501,9 +501,9 @@ class UnitOfWorkExecutor(
         name: String,
         uowSpan: Span,
     ): Changes<RESULT> where PRINCIPAL : Principal<*>,
-          PARAMS : UowParams<PARAMS>,
-          RESULT : Any,
-          UOW : BaseUnitOfWork<PRINCIPAL, PARAMS, RESULT, *> {
+                             PARAMS : UowParams<PARAMS>,
+                             RESULT : Any,
+                             UOW : BaseUnitOfWork<PRINCIPAL, PARAMS, RESULT, *> {
         val changes = instrumentedPerform(name) { acquisitions ->
             withContext(PrimaryConnectionRequiredFlag + acquisitions + uowSpan.asContextElement()) {
                 performingSpan(name).use {
@@ -534,9 +534,9 @@ class UnitOfWorkExecutor(
         uowSpan: Span,
         connectionMode: ConnectionMode,
     ): Attempted.Committed<RESULT> where PRINCIPAL : Principal<*>,
-          PARAMS : UowParams<PARAMS>,
-          RESULT : Any,
-          UOW : BaseUnitOfWork<PRINCIPAL, PARAMS, RESULT, *> {
+                                         PARAMS : UowParams<PARAMS>,
+                                         RESULT : Any,
+                                         UOW : BaseUnitOfWork<PRINCIPAL, PARAMS, RESULT, *> {
         val (uowEvent, persisted) = timed(persistTimer, name) {
             withContext(uowSpan.asContextElement()) {
                 persistingSpan(name).use {
@@ -623,9 +623,9 @@ class UnitOfWorkExecutor(
         principal: PRINCIPAL,
         params: InstantiationContext.() -> PARAMS,
     ): RESULT where PRINCIPAL : Principal<*>,
-          PARAMS : UowParams<PARAMS>,
-          RESULT : Any,
-          UOW : BaseUnitOfWork<PRINCIPAL, PARAMS, RESULT, *> {
+                    PARAMS : UowParams<PARAMS>,
+                    RESULT : Any,
+                    UOW : BaseUnitOfWork<PRINCIPAL, PARAMS, RESULT, *> {
         return execute(
             principal = principal,
             uowName = target.java.simpleName,
@@ -645,9 +645,9 @@ class UnitOfWorkExecutor(
         executionContext: ExecutionContext,
         target: KClass<UOW>,
     ): UOW where PRINCIPAL : Principal<*>,
-          PARAMS : UowParams<PARAMS>,
-          RESULT : Any,
-          UOW : BaseUnitOfWork<PRINCIPAL, PARAMS, RESULT, *> {
+                 PARAMS : UowParams<PARAMS>,
+                 RESULT : Any,
+                 UOW : BaseUnitOfWork<PRINCIPAL, PARAMS, RESULT, *> {
         val factory = classToFactory[target] ?: throw UowFactoryNotFoundException(target)
         return (factory as (ExecutionContext) -> UOW)(executionContext)
     }
