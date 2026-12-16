@@ -73,7 +73,7 @@ tasks.compileKotlin {
             "-opt-in=kotlin.RequiresOptIn",
             "-Xconsistent-data-class-copy-visibility",
         )
-        returnValueCheckerMode = ReturnValueCheckerMode.Disabled
+        returnValueCheckerMode = ReturnValueCheckerMode.Check
     }
 }
 tasks.compileTestJava {
@@ -83,7 +83,7 @@ tasks.compileTestKotlin {
     compilerOptions {
         jvmTarget = org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_21
         freeCompilerArgs = listOf("-opt-in=kotlin.RequiresOptIn")
-        returnValueCheckerMode = ReturnValueCheckerMode.Disabled
+        returnValueCheckerMode = ReturnValueCheckerMode.Check
     }
 }
 tasks.compileTestFixturesJava {
@@ -94,7 +94,7 @@ tasks.compileTestFixturesKotlin {
     compilerOptions {
         jvmTarget = org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_21
         freeCompilerArgs = listOf()
-        returnValueCheckerMode = ReturnValueCheckerMode.Disabled
+        returnValueCheckerMode = ReturnValueCheckerMode.Check
     }
 }
 

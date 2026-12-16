@@ -66,7 +66,7 @@ internal fun checkChainResult(unitName: String, changes: Changes<*>, final: Chan
     val byId = final.modelChangesToPersist.associateBy { it.id }
     val builder = changes.resultBuilder
     if (builder != null) {
-        builder(PersistedLookup { byId[it]?.model })
+        val _ = builder(PersistedLookup { byId[it]?.model })
         return
     }
     val label = unitName.ifEmpty { "A guarded unit of work" }

@@ -678,7 +678,7 @@ class UnitOfWorkExecutor(
         attempt: Int,
         willRetry: Boolean,
     ) {
-        runCatching {
+        val _ = runCatching {
             persistenceExceptionMetric.add(
                 1,
                 Attributes.of(
