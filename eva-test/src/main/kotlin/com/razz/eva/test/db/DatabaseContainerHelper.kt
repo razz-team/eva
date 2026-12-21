@@ -1,7 +1,7 @@
 package com.razz.eva.test.db
 
 import com.razz.eva.test.db.DatabaseContainer.Companion.BASIC
-import mu.KotlinLogging
+import io.github.oshai.kotlinlogging.KotlinLogging
 import org.testcontainers.postgresql.PostgreSQLContainer
 import java.io.Closeable
 import java.sql.SQLException
