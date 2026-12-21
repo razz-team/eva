@@ -48,6 +48,7 @@ import com.razz.eva.uow.guarded.checkSameGuarding
 import com.razz.eva.uow.guarded.checkVersions
 import com.razz.eva.uow.guarded.locksOf
 import com.razz.eva.uow.guarded.tell
+import io.github.oshai.kotlinlogging.KotlinLogging
 import io.opentelemetry.api.OpenTelemetry
 import io.opentelemetry.api.common.AttributeKey
 import io.opentelemetry.api.common.Attributes
@@ -56,7 +57,6 @@ import io.opentelemetry.api.trace.Span
 import io.opentelemetry.extension.kotlin.asContextElement
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
-import mu.KotlinLogging
 import java.time.Instant
 import java.time.InstantSource
 import kotlin.collections.flatMap

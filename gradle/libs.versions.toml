@@ -9,8 +9,8 @@ kotlinx-serialization = "1.13.0"
 flyway = { module = "org.flywaydb:flyway-core", version.ref = "flywaydb" }
 flyway-postgres = { module = "org.flywaydb:flyway-database-postgresql", version.ref = "flywaydb" }
 hikari = { module = "com.zaxxer:HikariCP", version = "7.1.0" }
-kotlin-logging = { module = "io.github.microutils:kotlin-logging", version = "3.0.5" }
-logback = { module = "ch.qos.logback:logback-classic", version = "1.6.8" }
+kotlin-logging = { module = "io.github.oshai:kotlin-logging-jvm", version = "8.0.7" }
+logback = { module = "ch.qos.logback:logback-classic", version = "1.6.10" }
 mockk = { module = "io.mockk:mockk", version = "1.14.12" }
 kctfork-core = { module = "dev.zacsweers.kctfork:core", version = "0.16.0" }
 postgres = { module = "org.postgresql:postgresql", version = "42.7.15" }
@@ -22,14 +22,14 @@ kotlinx-serialization-bom = { module = "org.jetbrains.kotlinx:kotlinx-serializat
 
 jooq-bom = { module = "org.jooq:jooq-bom", version = "3.21.10" }
 jackson-bom = { module = "com.fasterxml.jackson:jackson-bom", version = "2.23.1" }
-vertx-bom = { module = "io.vertx:vertx-stack-depchain", version = "5.2.4" }
+vertx-bom = { module = "io.vertx:vertx-stack-depchain", version = "5.2.5" }
 
-micrometer-bom = { module = "io.micrometer:micrometer-bom", version = "1.18.0" }
+micrometer-bom = { module = "io.micrometer:micrometer-bom", version = "1.18.1" }
 opentelemetry-instrumentation-bom = { module = "io.opentelemetry.instrumentation:opentelemetry-instrumentation-bom", version = "2.34.0" }
 opentelemetry-instrumentation-alpha-bom = { module = "io.opentelemetry.instrumentation:opentelemetry-instrumentation-bom-alpha", version = "2.34.0-alpha" }
 
 testcontainers-bom = { module = "org.testcontainers:testcontainers-bom", version = "2.0.5" }
-kotest-bom = { module = "io.kotest:kotest-bom", version = "6.2.7" }
+kotest-bom = { module = "io.kotest:kotest-bom", version = "6.3.0" }
 
 # managed by BOMs
 kotlin-stdlib = { module = "org.jetbrains.kotlin:kotlin-stdlib" }

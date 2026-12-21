@@ -17,6 +17,7 @@ import com.razz.eva.saga.SagaNotification.Resumed
 import com.razz.eva.saga.SagaNotification.Terminated
 import com.razz.eva.saga.SagaNotification.Transitioned
 import com.razz.eva.tracing.withSpan
+import io.github.oshai.kotlinlogging.KotlinLogging
 import io.opentelemetry.api.common.Attributes
 import io.opentelemetry.api.trace.Span
 import io.opentelemetry.api.trace.StatusCode.ERROR
@@ -25,7 +26,6 @@ import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withTimeout
-import mu.KotlinLogging
 import java.time.Duration
 import kotlin.reflect.KClass
 import kotlin.time.Duration.Companion.milliseconds
