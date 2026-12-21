@@ -3,6 +3,7 @@ import org.jetbrains.kotlin.gradle.tasks.KotlinCompile
 
 plugins {
     id("eva-kotlin")
+    id("java-test-fixtures")
     id("eva-publish")
 }
 

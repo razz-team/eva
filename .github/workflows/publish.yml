@@ -1,8 +1,24 @@
 name: Publish pipeline
 
+# eva-publish.gradle.kts decides what a release publishes. Run this workflow by hand to publish a module that a
+# release left out: Central refuses a version it already holds, so name only the missing modules.
 on:
   release:
     types: [published]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Release tag to publish
+        required: true
+        type: string
+      modules:
+        description: Publish only these modules, comma-separated, for example eva-eventbus. Empty publishes what a release does.
+        required: false
+        type: string
+      test_fixtures_sources:
+        description: Publish the test fixtures sources jars
+        type: boolean
+        default: false
 
 jobs:
   build_main:
@@ -13,7 +29,7 @@ jobs:
         uses: actions/checkout@v3
         with:
           fetch-depth: 0
-          ref: ${{ github.event.inputs.branch }}
+          ref: ${{ inputs.tag }}
 
       - uses: actions/setup-java@v3
         with:
@@ -26,7 +42,9 @@ jobs:
       - name: Publish
         run: ./gradlew publishAndReleaseToMavenCentral
         env:
-          RELEASE_VERSION: ${{ github.event.release.tag_name }}
+          RELEASE_VERSION: ${{ github.event.release.tag_name || inputs.tag }}
+          ORG_GRADLE_PROJECT_evaPublishOnly: ${{ inputs.modules }}
+          ORG_GRADLE_PROJECT_evaPublishTestFixturesSources: ${{ inputs.test_fixtures_sources }}
           ORG_GRADLE_PROJECT_mavenCentralUsername: ${{ secrets.SONATYPE_TOKEN }}
           ORG_GRADLE_PROJECT_mavenCentralPassword: ${{ secrets.SONATYPE_TOKEN_PASS }}
           ORG_GRADLE_PROJECT_signingInMemoryKey: ${{ secrets.GPG_KEY }}

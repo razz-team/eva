@@ -3,12 +3,12 @@ import org.gradle.api.tasks.testing.logging.TestLogEvent.FAILED
 import org.gradle.api.tasks.testing.logging.TestLogEvent.STANDARD_ERROR
 import org.gradle.api.tasks.testing.logging.TestLogEvent.STANDARD_OUT
 import org.jetbrains.kotlin.gradle.dsl.ReturnValueCheckerMode
+import org.jetbrains.kotlin.gradle.tasks.KotlinCompile
 
 plugins {
     java
     kotlin("jvm")
     id("java-library")
-    id("java-test-fixtures")
     id("dev.detekt")
     id("org.jetbrains.kotlin.plugin.serialization")
 }
@@ -86,15 +86,17 @@ tasks.compileTestKotlin {
         returnValueCheckerMode = ReturnValueCheckerMode.Check
     }
 }
-tasks.compileTestFixturesJava {
-    enabled = true
-    options.release.set(21)
-}
-tasks.compileTestFixturesKotlin {
-    compilerOptions {
-        jvmTarget = org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_21
-        freeCompilerArgs = listOf()
-        returnValueCheckerMode = ReturnValueCheckerMode.Check
+plugins.withId("java-test-fixtures") {
+    tasks.named<JavaCompile>("compileTestFixturesJava") {
+        enabled = true
+        options.release.set(21)
+    }
+    tasks.named<KotlinCompile>("compileTestFixturesKotlin") {
+        compilerOptions {
+            jvmTarget = org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_21
+            freeCompilerArgs = listOf()
+            returnValueCheckerMode = ReturnValueCheckerMode.Check
+        }
     }
 }
 
