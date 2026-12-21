@@ -494,7 +494,7 @@ class GuardedUnitOfWorkSpec : FunSpec({
     test("a block that catches a child's refusal and writes nothing on the model it read is refused") {
         val swallowing = block { params ->
             val read = params.employee.model()
-            runCatching { execute({ MoveOtherEmployeeUow(it, read, away) }, TestPrincipal) { ChildParams } }
+            val _ = runCatching { execute({ MoveOtherEmployeeUow(it, read, away) }, TestPrincipal) { ChildParams } }
             read
         }
         shouldThrow<IllegalStateException> { swallowing.tryPerform(TestPrincipal, first.params(proof(employee))) }

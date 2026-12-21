@@ -32,13 +32,14 @@ abstract class PagingStrategy<ID, M, S, P, R>
     internal fun select(
         step: SelectOrderByStep<R>,
         page: Page<P>,
-    ): Select<R> = step.orderBy(tableOrdering().sort(order()), tableId().sort(order()))
-        .apply {
-            if (page is Page.Next<P>) {
-                seek(page.maxOrdering, tableOffset(page.offset))
-            }
+    ): Select<R> {
+        val ordered = step.orderBy(tableOrdering().sort(order()), tableId().sort(order()))
+        return if (page is Page.Next<P>) {
+            ordered.seek(page.maxOrdering, tableOffset(page.offset)).limit(page.sizeValue())
+        } else {
+            ordered.limit(page.sizeValue())
         }
-        .limit(page.sizeValue())
+    }
 
     internal fun pagedList(list: List<R>, mapper: (R) -> M, pageSize: Size): PagedList<S, P> {
         val mapped = filter(list, mapper)

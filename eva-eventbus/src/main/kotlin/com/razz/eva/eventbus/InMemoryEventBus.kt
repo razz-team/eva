@@ -7,6 +7,7 @@ import com.razz.eva.events.EventConsumer
 import com.razz.eva.events.EventPublisher
 import com.razz.eva.events.IntegrationModelEvent
 import com.razz.eva.events.UowEvent
+import io.github.oshai.kotlinlogging.KotlinLogging
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
@@ -19,7 +20,6 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
-import mu.KotlinLogging
 import java.io.Closeable
 import java.util.concurrent.Executors.newSingleThreadExecutor
 

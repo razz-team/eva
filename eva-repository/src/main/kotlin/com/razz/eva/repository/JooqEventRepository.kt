@@ -48,7 +48,7 @@ class JooqEventRepository(
             dslContext = dslContext,
             jooqQuery = select,
             table = select.asTable(),
-        ).firstOrNull()
+        )
     }
 
     private fun toMERecord(
@@ -187,7 +187,7 @@ class JooqEventRepository(
                 Character.isHighSurrogate(character) -> {
                     totalBytes += 4
                     if (charIterator.hasNext()) {
-                        charIterator.next()
+                        val _ = charIterator.next()
                     }
                 }
                 else -> totalBytes += 3
