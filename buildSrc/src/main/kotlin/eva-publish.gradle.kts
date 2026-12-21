@@ -8,19 +8,27 @@ plugins {
     id("com.vanniktech.maven.publish")
 }
 
-// Central counts every uploaded file against a monthly limit, so a release may leave out what nobody consumes.
-val skippedModules = providers.gradleProperty("evaPublishSkip")
+// The publish workflow passes a blank value on a release event, and a blank value keeps the default.
+val requestedModules = providers.gradleProperty("evaPublishOnly")
+    .filter { it.isNotBlank() }
     .map { modules -> modules.split(",").map(String::trim).filter(String::isNotEmpty).toSet() }
-    .getOrElse(setOf())
-val unknownModules = skippedModules.filter { rootProject.findProject(":$it") == null }
-check(unknownModules.isEmpty()) { "evaPublishSkip names modules that do not exist: $unknownModules" }
+    .orNull
+val unknownModules = (requestedModules.orEmpty() + EvaPublishing.onRequest)
+    .filter { rootProject.findProject(":$it") == null }
+check(unknownModules.isEmpty()) { "Modules to publish do not exist: $unknownModules" }
+val published = if (requestedModules == null) {
+    project.name !in EvaPublishing.onRequest
+} else {
+    project.name in requestedModules
+}
 val publishTestFixturesSources = providers.gradleProperty("evaPublishTestFixturesSources")
+    .filter { it.isNotBlank() }
     .map(String::toBooleanStrict)
-    .getOrElse(true)
+    .getOrElse(false)
 val isSnapshot = version.toString().endsWith("-SNAPSHOT")
 
 mavenPublishing {
-    if (project.name in skippedModules) {
+    if (!published) {
         println("Not publishing $group:${project.name}:$version")
     } else {
         println("Publishing artifact $group:${project.name}:$version")

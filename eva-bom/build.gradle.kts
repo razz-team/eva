@@ -20,27 +20,29 @@ dependencies {
     api(platform(libs.kotest.bom))
 
     constraints {
-        // eva modules
-        api("team.razz.eva:eva-domain:$version")
-        api("team.razz.eva:eva-eventbus:$version")
-        api("team.razz.eva:eva-events:$version")
-        api("team.razz.eva:eva-events-db-schema:$version")
-        api("team.razz.eva:eva-idempotency-key:$version")
-        api("team.razz.eva:eva-jooq:$version")
-        api("team.razz.eva:eva-migrations:$version")
-        api("team.razz.eva:eva-paging:$version")
-        api("team.razz.eva:eva-persistence:$version")
-        api("team.razz.eva:eva-persistence-jdbc:$version")
-        api("team.razz.eva:eva-persistence-vertx:$version")
-        api("team.razz.eva:eva-repository:$version")
-        api("team.razz.eva:eva-saga:$version")
-        api("team.razz.eva:eva-serialization:$version")
-        api("team.razz.eva:eva-test:$version")
-        api("team.razz.eva:eva-tracing:$version")
-        api("team.razz.eva:eva-uow:$version")
-        api("team.razz.eva:eva-uow-params-jackson:$version")
-        api("team.razz.eva:eva-uow-params-kotlinx:$version")
-        api("team.razz.eva:eva-uow-params-kotlinx-compiler:$version")
+        // a release leaves out EvaPublishing.onRequest, and the BOM must not pin versions that do not exist
+        listOf(
+            "eva-domain",
+            "eva-eventbus",
+            "eva-events",
+            "eva-events-db-schema",
+            "eva-idempotency-key",
+            "eva-jooq",
+            "eva-migrations",
+            "eva-paging",
+            "eva-persistence",
+            "eva-persistence-jdbc",
+            "eva-persistence-vertx",
+            "eva-repository",
+            "eva-saga",
+            "eva-serialization",
+            "eva-test",
+            "eva-tracing",
+            "eva-uow",
+            "eva-uow-params-jackson",
+            "eva-uow-params-kotlinx",
+            "eva-uow-params-kotlinx-compiler",
+        ).filterNot { it in EvaPublishing.onRequest }.forEach { api("team.razz.eva:$it:$version") }
 
         // gradle plugins are not included in the BOMs
         api(libs.kotlin.plugin.get().toString())

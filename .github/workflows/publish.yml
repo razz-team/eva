@@ -1,7 +1,7 @@
 name: Publish pipeline
 
-# Central counts every uploaded file against a monthly limit. A release leaves out what nobody consumes; run this
-# workflow by hand on the release tag to publish any of it.
+# eva-publish.gradle.kts decides what a release publishes. Run this workflow by hand to publish a module that a
+# release left out: Central refuses a version it already holds, so name only the missing modules.
 on:
   release:
     types: [published]
@@ -11,19 +11,11 @@ on:
         description: Release tag to publish
         required: true
         type: string
-      publish_eventbus:
-        description: Publish eva-eventbus
-        type: boolean
-        default: false
-      publish_uow_params_jackson:
-        description: Publish eva-uow-params-jackson
-        type: boolean
-        default: false
-      publish_bom:
-        description: Publish eva-bom
-        type: boolean
-        default: false
-      publish_test_fixtures_sources:
+      modules:
+        description: Publish only these modules, comma-separated, for example eva-eventbus. Empty publishes what a release does.
+        required: false
+        type: string
+      test_fixtures_sources:
         description: Publish the test fixtures sources jars
         type: boolean
         default: false
@@ -47,23 +39,12 @@ jobs:
       - name: Setup Gradle
         uses: gradle/actions/setup-gradle@v5
 
-      # A release event carries no inputs, so every publish_* below is empty there and counts as false.
       - name: Publish
-        run: |
-          skip=()
-          [ "$PUBLISH_EVENTBUS" = true ] || skip+=(eva-eventbus)
-          [ "$PUBLISH_UOW_PARAMS_JACKSON" = true ] || skip+=(eva-uow-params-jackson)
-          [ "$PUBLISH_BOM" = true ] || skip+=(eva-bom)
-          [ "$PUBLISH_TEST_FIXTURES_SOURCES" = true ] && fixture_sources=true || fixture_sources=false
-          ./gradlew publishAndReleaseToMavenCentral \
-            -PevaPublishSkip="$(IFS=,; echo "${skip[*]}")" \
-            -PevaPublishTestFixturesSources="$fixture_sources"
+        run: ./gradlew publishAndReleaseToMavenCentral
         env:
           RELEASE_VERSION: ${{ github.event.release.tag_name || inputs.tag }}
-          PUBLISH_EVENTBUS: ${{ inputs.publish_eventbus }}
-          PUBLISH_UOW_PARAMS_JACKSON: ${{ inputs.publish_uow_params_jackson }}
-          PUBLISH_BOM: ${{ inputs.publish_bom }}
-          PUBLISH_TEST_FIXTURES_SOURCES: ${{ inputs.publish_test_fixtures_sources }}
+          ORG_GRADLE_PROJECT_evaPublishOnly: ${{ inputs.modules }}
+          ORG_GRADLE_PROJECT_evaPublishTestFixturesSources: ${{ inputs.test_fixtures_sources }}
           ORG_GRADLE_PROJECT_mavenCentralUsername: ${{ secrets.SONATYPE_TOKEN }}
           ORG_GRADLE_PROJECT_mavenCentralPassword: ${{ secrets.SONATYPE_TOKEN_PASS }}
           ORG_GRADLE_PROJECT_signingInMemoryKey: ${{ secrets.GPG_KEY }}
