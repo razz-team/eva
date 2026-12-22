@@ -313,6 +313,18 @@ class WalletRepository(
 }
 ```
 
+#### Look up by id
+`JooqBaseModelRepository` implements `find(id)` and `list(ids)`. For `get(id)`, extend `LookupQueries` and name the exception for an unknown id:
+```kotlin
+interface WalletQueries : LookupQueries<Wallet.Id, Wallet> {
+
+    class WalletNotFoundException(id: Wallet.Id) : IllegalStateException("Wallet is not found for ${id.id}")
+
+    override fun notFound(id: Wallet.Id): RuntimeException = WalletNotFoundException(id)
+}
+```
+The repository then needs no lookup code. Do not override `get` in such an interface: Kotlin renames a function that takes a value class id, so a mock that stubs it misses the calls eva makes through `Queries`.
+
 ### Configure it
 We have unit of work and repository, so we can set up everything together.
 In this example we are going to use JDBC implementation for our transactional manager.
