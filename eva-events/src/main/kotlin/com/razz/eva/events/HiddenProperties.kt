@@ -14,6 +14,7 @@ import kotlin.reflect.full.declaredMemberProperties
 import kotlin.reflect.full.findAnnotation
 import kotlin.reflect.full.hasAnnotation
 import kotlin.reflect.full.superclasses
+import kotlin.reflect.jvm.javaField
 
 /**
  * A property of this class, or of a serializable class it holds, that can be left out of the JSON while its descriptor
@@ -28,22 +29,18 @@ private fun KClass<*>.hiddenProperty(seen: MutableSet<KClass<*>>): String? {
         property.hiddenBy()?.let { "$simpleName.${property.name} is $it" }
     }
     return here
-        ?: properties.filterNot { it.hasAnnotation<Serializable>() }
-            .firstNotNullOfOrNull { it.returnType.hiddenProperty(seen) }
+        ?: properties.firstNotNullOfOrNull { it.returnType.hiddenProperty(seen) }
         ?: sealedSubclasses.firstNotNullOfOrNull { it.hiddenProperty(seen) }
 }
 
-private fun KType.hiddenProperty(seen: MutableSet<KClass<*>>): String? = when {
-    // it names a serializer, so its class does not decide what is written
-    hasAnnotation<Serializable>() -> null
-    else -> (classifier as? KClass<*>)?.hiddenProperty(seen)
+private fun KType.hiddenProperty(seen: MutableSet<KClass<*>>): String? =
+    (classifier as? KClass<*>)?.hiddenProperty(seen)
         ?: arguments.firstNotNullOfOrNull { it.type?.hiddenProperty(seen) }
-}
 
-// The parents' too, private ones included, as far up as the parents are serializable themselves.
+// All that have a field, private ones too, and those of the parents as far up as they are serializable themselves.
 private fun KClass<*>.writtenProperties(): List<KProperty<*>> {
     if (!isWrittenByItsProperties()) return listOf()
-    return declaredMemberProperties + superclasses.flatMap { it.writtenProperties() }
+    return declaredMemberProperties.filter { it.javaField != null } + superclasses.flatMap { it.writtenProperties() }
 }
 
 @OptIn(ExperimentalSerializationApi::class)

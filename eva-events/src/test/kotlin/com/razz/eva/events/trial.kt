@@ -28,18 +28,12 @@ sealed class TrialEvent : ModelEvent<WalletId> {
     override val modelName = "Trial"
 
     @Wire("Trial", Pin("11859602"))
-    data class Opened(override val modelId: WalletId, val by: Clerk) : TrialEvent(), VersionedEvent<WalletId>
+    data class Opened(override val modelId: WalletId, val by: Clerk) : TrialEvent(), VersionedEvent<WalletId> {
+        /** Not in the JSON, so what its type hides does not matter. */
+        val badge: Attachment get() = Attachment(by.name)
+    }
 
     data class NotVersioned(override val modelId: WalletId) : TrialEvent()
-
-    /** Holds a type that hides something, and says itself how that type is written. */
-    @Wire("Trial", Pin("5fd155a3"))
-    data class Served(
-        override val modelId: WalletId,
-        @Serializable(TraineeAsText::class) val by: Trainee,
-        val from: @Serializable(TraineeAsText::class) Trainee,
-        val all: List<@Serializable(TraineeAsText::class) Trainee>,
-    ) : TrialEvent(), VersionedEvent<WalletId>
 
     abstract class NobodyRaises : TrialEvent(), VersionedEvent<WalletId>
 
@@ -123,8 +117,10 @@ sealed interface NicknamedEvent : ModelEvent<WalletId> {
     override val modelName: String get() = "Trial"
     override fun eventName() = "Nick"
 
+    sealed interface OnPaper : NicknamedEvent
+
     @Wire("Trial")
-    data class Nicknamed(override val modelId: WalletId) : NicknamedEvent, VersionedEvent<WalletId>
+    data class Nicknamed(override val modelId: WalletId) : OnPaper, VersionedEvent<WalletId>
 }
 
 /** A parent whose properties are published with those of its events. */
@@ -166,17 +162,6 @@ object ClerkAsText : KSerializer<Clerk> {
     override fun serialize(encoder: Encoder, value: Clerk) = encoder.encodeString("${value.name}/${value.phone}")
     override fun deserialize(decoder: Decoder) =
         decoder.decodeString().split("/").let { (name, phone) -> Clerk(name, phone) }
-}
-
-@Serializable
-data class Trainee(val name: String, @Transient val phone: String = "")
-
-object TraineeAsText : KSerializer<Trainee> {
-    override val descriptor = ClerkAsText.descriptor
-    override fun serialize(encoder: Encoder, value: Trainee) =
-        ClerkAsText.serialize(encoder, Clerk(value.name, value.phone))
-
-    override fun deserialize(decoder: Decoder) = ClerkAsText.deserialize(decoder).let { Trainee(it.name, it.phone) }
 }
 
 @OptIn(ExperimentalSerializationApi::class)
