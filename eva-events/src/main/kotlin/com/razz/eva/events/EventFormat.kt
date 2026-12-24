@@ -17,6 +17,8 @@ import kotlinx.serialization.modules.SerializersModule
 import kotlinx.serialization.serializerOrNull
 import java.util.concurrent.ConcurrentHashMap
 import kotlin.reflect.KClass
+import kotlin.reflect.full.allSuperclasses
+import kotlin.reflect.full.declaredMemberFunctions
 
 /**
  * How a service writes and reads its [versioned events][VersionedEvent]. The settings of the JSON are eva's, because
@@ -96,7 +98,10 @@ class EventFormat(serializersModule: SerializersModule) {
     private fun newType(event: KClass<*>): EventType<*> {
         val wire = event.java.getAnnotation(Wire::class.java) ?: refuse("it is a VersionedEvent without @Wire")
         if (!event.isVersioned()) refuse(WIRE_ONLY)
-        event.hiddenProperty()?.let { refuse("$it, so a reader would take its default for the value") }
+        refuseOwnFunctions(event)
+        event.hiddenProperty()?.let { hidden ->
+            refuse("$hidden, and a reader would take its default for the value: only a getter can stay out of the JSON")
+        }
         @Suppress("UNCHECKED_CAST")
         val serializer = serializerOrNull(event.java) as KSerializer<VersionedEvent<*>>?
             ?: refuse("it has no serializer: it is generic, or its module is built without the serialization plugin")
@@ -104,6 +109,17 @@ class EventFormat(serializersModule: SerializersModule) {
         val shape = "${quoted(wire.model)}.${quoted(event.java.simpleName)}${shapeOf(event, serializer.descriptor)}"
         pins.objection(shape)?.let { refuse(it) }
         return EventType(ModelName(wire.model), EventName(event.java.simpleName), pins, serializer, json, shapes)
+    }
+
+    private fun refuseOwnFunctions(event: KClass<*>) {
+        val parents = event.allSuperclasses - ModelEvent::class - VersionedEvent::class
+        if ((parents + event).any { it.declares("eventName") }) {
+            refuse("it has an eventName() of its own, and readers find it by the name of its class")
+        }
+        // below a parent that has one, Kotlin demands an override
+        if (event.declares("integrationEvent") && parents.none { it.declares("integrationEvent") }) {
+            refuse("it still has an integrationEvent(), which is not what is published: delete it")
+        }
     }
 
     private fun shapeOf(event: KClass<*>, own: SerialDescriptor): String {
@@ -116,6 +132,8 @@ class EventFormat(serializersModule: SerializersModule) {
     }
 
     private fun refuse(why: String): Nothing = throw UnfitEventException(why)
+
+    override fun toString(): String = "EventFormat"
 
     companion object {
 
@@ -141,6 +159,8 @@ class EventFormat(serializersModule: SerializersModule) {
 private fun KClass<*>.isWire(): Boolean = java.isAnnotationPresent(Wire::class.java)
 
 private fun KClass<*>.isVersioned(): Boolean = VersionedEvent::class.java.isAssignableFrom(java)
+
+private fun KClass<*>.declares(function: String): Boolean = declaredMemberFunctions.any { it.name == function }
 
 private fun KClass<*>.concrete(): List<KClass<*>> = when {
     isSealed -> sealedSubclasses.flatMap { it.concrete() }

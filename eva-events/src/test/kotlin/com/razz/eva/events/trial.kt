@@ -17,6 +17,8 @@ import kotlinx.serialization.encoding.Decoder
 import kotlinx.serialization.encoding.Encoder
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNames
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
 import java.util.UUID
 
 /** One event that is fine, two that are nothing to check, and one for each thing that can be wrong. */
@@ -29,6 +31,14 @@ sealed class TrialEvent : ModelEvent<WalletId> {
     data class Opened(override val modelId: WalletId, val by: Clerk) : TrialEvent(), VersionedEvent<WalletId>
 
     data class NotVersioned(override val modelId: WalletId) : TrialEvent()
+
+    /** Holds a type that hides something, and says itself how that type is written. */
+    @Wire("Trial", Pin("c70b2912"))
+    data class Served(
+        override val modelId: WalletId,
+        @Serializable(TraineeAsText::class) val by: Trainee,
+        val from: @Serializable(TraineeAsText::class) Trainee,
+    ) : TrialEvent(), VersionedEvent<WalletId>
 
     abstract class NobodyRaises : TrialEvent(), VersionedEvent<WalletId>
 
@@ -44,6 +54,17 @@ sealed class TrialEvent : ModelEvent<WalletId> {
 
         @Wire("Trial")
         data class WireOnly(override val modelId: WalletId) : Faulty()
+
+        @Wire("Trial")
+        data class KeptItsJson(override val modelId: WalletId, val token: String) :
+            Faulty(), VersionedEvent<WalletId> {
+            override fun integrationEvent() = buildJsonObject { }
+        }
+
+        @Wire("Trial")
+        data class KeptItsName(override val modelId: WalletId) : Faulty(), VersionedEvent<WalletId> {
+            override fun eventName() = "Kept"
+        }
 
         @Wire("Trial")
         data class Hides(
@@ -92,6 +113,25 @@ sealed class TrialEvent : ModelEvent<WalletId> {
     }
 }
 
+/** Parents that write the JSON or the name of all events below them. */
+sealed class HandWrittenEvent : ModelEvent<WalletId> {
+    override val modelName = "Trial"
+    override fun integrationEvent() = buildJsonObject { put("by", "hand") }
+
+    @Wire("Trial", Pin("cdca5126"))
+    data class Forced(override val modelId: WalletId) : HandWrittenEvent(), VersionedEvent<WalletId> {
+        override fun integrationEvent() = super<VersionedEvent>.integrationEvent()
+    }
+}
+
+sealed interface NicknamedEvent : ModelEvent<WalletId> {
+    override val modelName: String get() = "Trial"
+    override fun eventName() = "Nick"
+
+    @Wire("Trial")
+    data class Nicknamed(override val modelId: WalletId) : NicknamedEvent, VersionedEvent<WalletId>
+}
+
 /** A parent whose properties are published with those of its events. */
 @Serializable
 sealed class RegionalEvent : ModelEvent<WalletId> {
@@ -131,6 +171,17 @@ object ClerkAsText : KSerializer<Clerk> {
     override fun serialize(encoder: Encoder, value: Clerk) = encoder.encodeString("${value.name}/${value.phone}")
     override fun deserialize(decoder: Decoder) =
         decoder.decodeString().split("/").let { (name, phone) -> Clerk(name, phone) }
+}
+
+@Serializable
+data class Trainee(val name: String, @Transient val phone: String = "")
+
+object TraineeAsText : KSerializer<Trainee> {
+    override val descriptor = ClerkAsText.descriptor
+    override fun serialize(encoder: Encoder, value: Trainee) =
+        ClerkAsText.serialize(encoder, Clerk(value.name, value.phone))
+
+    override fun deserialize(decoder: Decoder) = ClerkAsText.deserialize(decoder).let { Trainee(it.name, it.phone) }
 }
 
 @OptIn(ExperimentalSerializationApi::class)

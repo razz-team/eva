@@ -335,6 +335,7 @@ class Places(
     val renamed: WalletTag,
     @Serializable(PointAsNumber::class)
     val handWritten: Point,
+    val pair: Pair<WalletTag, Long>,
     val any: JsonObject,
 )
 

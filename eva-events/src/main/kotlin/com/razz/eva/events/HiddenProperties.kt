@@ -28,7 +28,7 @@ private fun KClass<*>.hiddenProperty(seen: MutableSet<KClass<*>>): String? {
         property.hiddenBy()?.let { "$simpleName.${property.name} is $it" }
     }
     return here
-        ?: properties.firstNotNullOfOrNull { it.returnType.hiddenProperty(seen) }
+        ?: properties.filterNot { it.hasSerializer() }.firstNotNullOfOrNull { it.returnType.hiddenProperty(seen) }
         ?: sealedSubclasses.firstNotNullOfOrNull { it.hiddenProperty(seen) }
 }
 
@@ -41,6 +41,9 @@ private fun KClass<*>.writtenProperties(): List<KProperty<*>> {
     if (!isWrittenByItsProperties()) return listOf()
     return declaredMemberProperties + superclasses.flatMap { it.writtenProperties() }
 }
+
+private fun KProperty<*>.hasSerializer(): Boolean =
+    hasAnnotation<Serializable>() || returnType.hasAnnotation<Serializable>()
 
 @OptIn(ExperimentalSerializationApi::class)
 private fun KProperty<*>.hiddenBy(): String? = when {

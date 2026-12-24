@@ -70,11 +70,17 @@ class UowEventSpec : FunSpec({
             .message shouldContain """Wallet.Frozen: its JSON is not what the last pin says"""
     }
 
-    test("a versioned event that goes by another name is not published") {
+    test("a versioned event whose model has another name is not published") {
         shouldThrow<IllegalStateException> { published(Misnamed(walletId)) }.message shouldBe
-            "Purse.Misnamed calls itself Wallet.Misnamed: its readers would not find it"
-        shouldThrow<IllegalStateException> { published(Nicknamed(walletId)) }.message shouldBe
-            "Wallet.Nicknamed calls itself Wallet.Nick: its readers would not find it"
+            "Purse.Misnamed has the modelName Wallet: @Wire has to say the same"
+    }
+
+    test("events are written when they are asked for, so a repository that does not need them never fails on one") {
+        val uowEvent = uowEventOf(Misnamed(walletId))
+
+        uowEvent.modelEvents.size shouldBe 1
+        uowEvent.toString() shouldContain "eventFormat=EventFormat)"
+        shouldThrow<IllegalStateException> { uowEvent.integrationEvents }
     }
 
     test("an event with @Wire that is no VersionedEvent is not published") {
@@ -90,11 +96,6 @@ class UowEventSpec : FunSpec({
 
 @Wire("Purse", Pin("389bd83d"))
 private data class Misnamed(override val modelId: WalletId) : WalletEvent()
-
-@Wire("Wallet", Pin("541c88fd"))
-private data class Nicknamed(override val modelId: WalletId) : WalletEvent() {
-    override fun eventName() = "Nick"
-}
 
 @Wire("Wallet")
 private data class WireOnly(override val modelId: WalletId) : ModelEvent<WalletId> {

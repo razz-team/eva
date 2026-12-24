@@ -838,10 +838,10 @@ The witness itself is opt-in, but these changes reach every consumer:
 
 #### Upgrading to 0.49: breaking changes
 
-- **A new column, `model_events.event_version`.** Run `V003__event_version.sql` before the new code: `JooqEventRepository.warmup()` selects the column, so a service without it does not start. The migration only changes the catalogue, but it takes a short exclusive lock on every partition, so run it with a `lock_timeout`. A reader that runs `SELECT *` as a prepared statement, such as the JDBC source of Kafka Connect, fails once with `cached plan must not change result type` and then sees the column. A partition that was detached or archived before the migration needs the column before it can be attached again.
+- **A new column, `model_events.event_version`.** Run `V003__event_version.sql` before the new code: `JooqEventRepository.warmup()` selects the column, so a service without it does not start. The migration only changes the catalogue, but it takes a short exclusive lock on every partition. If it cannot get the lock within 5 seconds it fails, so that events can be inserted again: run it once more. A reader that runs `SELECT *` as a prepared statement, such as the JDBC source of Kafka Connect, fails once with `cached plan must not change result type` and then sees the column. A partition that was detached or archived before the migration needs the column before it can be attached again.
 - **A custom publisher takes the JSON from `uowEvent.integrationEvents`.** That is what the outbox and the in-memory event bus publish. `integrationEvent()` still works for an event that is not versioned, and throws for one that is.
 - **`Persisting`, `UowEvent` and `IntegrationModelEvent` have one more constructor parameter**, with a default. Code compiled against 0.48 fails with `NoSuchMethodError`, so recompile it.
-- **`Persisting` looks at the event types of its models when it is built.** For a service with 400 model classes that takes about 0.3 s.
+- **`Persisting` looks at the event types of its models when it is built**, also if none of the events is versioned. For a service with 400 model classes that takes about 0.3 s.
 - **New: [versioned events](#versioned-events).** Nothing changes for an event that does not opt in.
 
 #### Returning persisted models with `roundtrip { }`
@@ -1307,7 +1307,7 @@ class DepositConsumer(private val events: EventFormat) : EventConsumer {
 ```
 `read` answers `null` for another event. An event it cannot read is an `UnreadableEventException`, whose message says which side to fix. Do not skip that one: it was meant for this consumer. Neither its message nor its cause holds data of the event, so look the event up by the id in the message.
 
-**Pins.** A pin is a fingerprint of the event's JSON, and the number of pins is the event's version. You never compute one. When `Persisting` is built it checks the events of all models in its `ModelRepos`. If an event has no pin, or its JSON changed, the service does not start, and the message has the lines to paste. Any spec that builds the service's `Persisting` fails the same way, and `events.check(listOf(WalletEvent::class))` does it for one model. Once an event is deployed, only append to its pins. Which line you append says what the change means:
+**Pins.** A pin is a fingerprint of the event's JSON, and the number of pins is the event's version. You never compute one. When `Persisting` is built it checks the events of all models in its `ModelRepos`. If an event has no pin, or its JSON changed, the service does not start, and the message has the lines to paste. An event whose parent is not sealed is checked when it is first raised. Any spec that builds the service's `Persisting` fails the same way, and `events.check(listOf(WalletEvent::class))` does it for one model. Once an event is deployed, only append to its pins. Which line you append says what the change means:
 
 | Mark | Meaning | Deploy first |
 |---|---|---|
@@ -1315,11 +1315,11 @@ class DepositConsumer(private val events: EventFormat) : EventConsumer {
 | `WIDENING` | Older consumers cannot read the event, and it still reads all that is older. A field was removed, or an enum value or a sealed case was added | the consumers |
 | `BREAKING` | Neither side reads the other. A type or a meaning changed, or a field without a default was added | no order is safe for the events already on their way: raise a new event beside the old one instead |
 
-A removed field is `WIDENING` even if it had a default, and a renamed one is `BREAKING` unless `@JsonNames` keeps the old name. A pin covers the pins before it, so an old pin that was edited or removed fails the check as well.
+A removed field is `WIDENING` even if it had a default. So is a renamed one if `@JsonNames` keeps its old name, and without that it is `BREAKING`. A pin covers the pins before it, so an old pin that was edited or removed fails the check as well.
 
 **The version travels in one column** of `model_events`, `event_version`. A consumer of your own passes it on when it builds the `IntegrationModelEvent`: `version = row.eventVersion?.let(EventVersion::parse)`.
 
-**Converting an event.** All its properties are published, `modelId` included, so an event with something to hide stays as it is. `@Transient` does not help: a reader would take the default for the value, so the check refuses it. Compare the new JSON with the old in a spec, because consumers that still pick fields go on reading it. Events that were written before the change have no version, and `read` throws `NotVersionedException` for them. So move the consumers to `read` one deploy later, and as long as older events can come back, from a replay or a dead letter queue, catch that exception and keep the old way of reading for them.
+**Converting an event.** All properties of its class are published, `modelId` included, so an event with something to hide stays as it is. A `modelName` that the class itself stores is published as well; one from a parent that is not serializable, or from a getter, is not. No check can compare the name in `@Wire` with the event's `modelName` before the event is raised, so give each converted event a spec that raises it through `Persisting`. `@Transient` does not help: a reader would take the default for the value, so the check refuses it. Compare the new JSON with the old in a spec, because consumers that still pick fields go on reading it. Events that were written before the change have no version, and `read` throws `NotVersionedException` for them. So move the consumers to `read` one deploy later, and as long as older events can come back, from a replay or a dead letter queue, catch that exception and keep the old way of reading for them.
 
 **What a pin cannot see:** a changed default value, which matters only for events older than the field; a hand-written serializer that writes something else under the same name, or that borrows the descriptor of another; and a `check` in the event's `init`, which runs again on every read and can refuse older events.
 

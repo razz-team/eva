@@ -68,10 +68,11 @@ internal class JsonShapes(private val module: SerializersModule) {
             (0 until cases.elementsCount).firstOrNull { cases.getElementName(it) == case }
                 ?.let { absentField(cases.getElementDescriptor(it), json, at) }
         }
-        type.isCompiled() -> (0 until type.elementsCount).firstNotNullOfOrNull { index ->
+        type.kind == StructureKind.CLASS -> (0 until type.elementsCount).firstNotNullOfOrNull { index ->
             val field = inside(at, type.getElementName(index))
             when (val name = type.namesOf(index).firstOrNull { it in json }) {
-                null -> field
+                // only the compiler's serializers are known to write every field
+                null -> field.takeIf { type.isCompiled() }
                 else -> absentField(type.getElementDescriptor(index), json.getValue(name), field)
             }
         }
@@ -247,9 +248,7 @@ internal class JsonShapes(private val module: SerializersModule) {
             "kotlin.collections.ArrayList" to "list",
             "kotlin.Array" to "list",
             "kotlin.collections.LinkedHashSet" to "set",
-            "kotlin.collections.HashSet" to "set",
             "kotlin.collections.LinkedHashMap" to "map",
-            "kotlin.collections.HashMap" to "map",
         )
     }
 }

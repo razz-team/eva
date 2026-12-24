@@ -107,7 +107,7 @@ class JsonShapesSpec : FunSpec({
         val short = """{"name":"a"}"""
         val whole = """{"contextual":$tag,"inline":$tag,"list":[$tag],"map":{"private":$tag},"byTag":[$tag,$tag],""" +
             """"maybe":null,"source":{"type":"tagged","tag":$tag,"since":1},"older":$tag,"handWritten":{"x":1},""" +
-            """"any":{"tag":$short}}"""
+            """"pair":{"first":$tag,"second":1},"any":{"tag":$short}}"""
 
         fun absentIn(json: String) =
             shapes.absentField(serializer<Places>().descriptor, JsonFormat.json.parseToJsonElement(json))
@@ -127,6 +127,7 @@ class JsonShapesSpec : FunSpec({
             """"tag":$tag,"since"""" to ("source.tag.label" to """"tag":$short,"since""""),
             """"older":$tag""" to ("renamed.label" to """"older":$short"""),
             ""","older":$tag""" to ("renamed" to ""),
+            """"first":$tag""" to ("pair.first.label" to """"first":$short"""),
         ).forEach { (part, missing) ->
             test("${missing.first} is") {
                 whole shouldContain part

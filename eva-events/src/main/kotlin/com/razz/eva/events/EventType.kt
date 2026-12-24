@@ -26,8 +26,8 @@ internal class EventType<E : VersionedEvent<*>>(
     val version: EventVersion = pins.version()
 
     fun write(event: E): JsonObject {
-        check(event.modelName == modelName.toString() && event.eventName() == eventName.toString()) {
-            "$modelName.$eventName calls itself ${event.modelName}.${event.eventName()}: its readers would not find it"
+        check(event.modelName == modelName.toString()) {
+            "$modelName.$eventName has the modelName ${event.modelName}: @Wire has to say the same"
         }
         return json.encodeToJsonElement(serializer, event).jsonObject
     }
