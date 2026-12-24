@@ -98,7 +98,9 @@ class EventFormat(serializersModule: SerializersModule) {
     private fun newType(event: KClass<*>): EventType<*> {
         val wire = event.java.getAnnotation(Wire::class.java) ?: refuse("it is a VersionedEvent without @Wire")
         if (!event.isVersioned()) refuse(WIRE_ONLY)
-        refuseOwnFunctions(event)
+        if ((event.allSuperclasses - ModelEvent::class + event).any { it.declares("eventName") }) {
+            refuse("it has an eventName() of its own, and readers find it by the name of its class")
+        }
         event.hiddenProperty()?.let { hidden ->
             refuse("$hidden, and a reader would take its default for the value: only a getter can stay out of the JSON")
         }
@@ -109,17 +111,6 @@ class EventFormat(serializersModule: SerializersModule) {
         val shape = "${quoted(wire.model)}.${quoted(event.java.simpleName)}${shapeOf(event, serializer.descriptor)}"
         pins.objection(shape)?.let { refuse(it) }
         return EventType(ModelName(wire.model), EventName(event.java.simpleName), pins, serializer, json, shapes)
-    }
-
-    private fun refuseOwnFunctions(event: KClass<*>) {
-        val parents = event.allSuperclasses - ModelEvent::class - VersionedEvent::class
-        if ((parents + event).any { it.declares("eventName") }) {
-            refuse("it has an eventName() of its own, and readers find it by the name of its class")
-        }
-        // below a parent that has one, Kotlin demands an override
-        if (event.declares("integrationEvent") && parents.none { it.declares("integrationEvent") }) {
-            refuse("it still has an integrationEvent(), which is not what is published: delete it")
-        }
     }
 
     private fun shapeOf(event: KClass<*>, own: SerialDescriptor): String {

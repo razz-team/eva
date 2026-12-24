@@ -56,12 +56,6 @@ sealed class TrialEvent : ModelEvent<WalletId> {
         data class WireOnly(override val modelId: WalletId) : Faulty()
 
         @Wire("Trial")
-        data class KeptItsJson(override val modelId: WalletId, val token: String) :
-            Faulty(), VersionedEvent<WalletId> {
-            override fun integrationEvent() = buildJsonObject { }
-        }
-
-        @Wire("Trial")
         data class KeptItsName(override val modelId: WalletId) : Faulty(), VersionedEvent<WalletId> {
             override fun eventName() = "Kept"
         }
@@ -120,7 +114,7 @@ sealed class HandWrittenEvent : ModelEvent<WalletId> {
 
     @Wire("Trial", Pin("cdca5126"))
     data class Forced(override val modelId: WalletId) : HandWrittenEvent(), VersionedEvent<WalletId> {
-        override fun integrationEvent() = super<VersionedEvent>.integrationEvent()
+        override fun integrationEvent(): Nothing = super<VersionedEvent>.integrationEvent()
     }
 }
 

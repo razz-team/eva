@@ -33,7 +33,6 @@ class EventFormatSpec : FunSpec({
             "Trial.Stale: its JSON is not what the last pin says.",
             "com.razz.eva.events.TrialEvent\$Faulty\$WithoutWire: it is a VersionedEvent without @Wire",
             "Trial.WireOnly: it has @Wire and is no VersionedEvent, so it would lose its version",
-            "Trial.KeptItsJson: it still has an integrationEvent(), which is not what is published: delete it",
             "Trial.KeptItsName: it has an eventName() of its own, and readers find it by the name of its class",
             "Trial.Hides: Hides.token is @Transient, $lost",
             "Trial.HidesInside: Attachment.size is @EncodeDefault(NEVER), $lost",
@@ -49,7 +48,7 @@ class EventFormatSpec : FunSpec({
         failure shouldContain """Never deployed: replace the last pin with Pin("023ed84b")"""
     }
 
-    test("below a parent that writes the JSON of its events, a versioned one has to override it, and may") {
+    test("below a parent that writes the JSON of its events, a versioned one publishes its properties all the same") {
         shouldNotThrowAny { events.check(listOf(HandWrittenEvent::class)) }
         published(HandWrittenEvent.Forced(walletId)).payload.toString() shouldBe """{"modelId":"${walletId.id}"}"""
     }

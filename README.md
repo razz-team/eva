@@ -838,7 +838,7 @@ The witness itself is opt-in, but these changes reach every consumer:
 
 #### Upgrading to 0.49: breaking changes
 
-- **A new column, `model_events.event_version`.** Run `V003__event_version.sql` before the new code: `JooqEventRepository.warmup()` selects the column, so a service without it does not start. The migration only changes the catalogue, but it takes a short exclusive lock on every partition. If it cannot get the lock within 5 seconds it fails, so that events can be inserted again: run it once more. A reader that runs `SELECT *` as a prepared statement, such as the JDBC source of Kafka Connect, fails once with `cached plan must not change result type` and then sees the column. A partition that was detached or archived before the migration needs the column before it can be attached again.
+- **A new column, `model_events.event_version`.** Run `V003__event_version.sql` before the new code: `JooqEventRepository.warmup()` selects the column, so a service without it does not start. The migration only changes the catalogue, but it takes a short exclusive lock on every partition. If it has to wait longer than 5 seconds for one of them it fails, so that events can be inserted again: run it once more. A reader that runs `SELECT *` as a prepared statement, such as the JDBC source of Kafka Connect, fails once with `cached plan must not change result type` and then sees the column. A partition that was detached or archived before the migration needs the column before it can be attached again.
 - **A custom publisher takes the JSON from `uowEvent.integrationEvents`.** That is what the outbox and the in-memory event bus publish. `integrationEvent()` still works for an event that is not versioned, and throws for one that is.
 - **`Persisting`, `UowEvent` and `IntegrationModelEvent` have one more constructor parameter**, with a default. Code compiled against 0.48 fails with `NoSuchMethodError`, so recompile it.
 - **`Persisting` looks at the event types of its models when it is built**, also if none of the events is versioned. For a service with 400 model classes that takes about 0.3 s.
@@ -1276,7 +1276,7 @@ A publisher gets the events as they go into the outbox, with their JSON and thei
 #### Versioned events
 An event that writes `integrationEvent()` by hand is read by hand too: each consumer picks fields out of the JSON. A versioned event is written and read by Eva, and its version says whether a consumer that was built earlier or later can read it.
 
-Annotate the event with `@Wire` and the name of its model, implement `VersionedEvent`, and leave `integrationEvent()` out:
+Annotate the event with `@Wire` and the name of its model, implement `VersionedEvent`, and delete `integrationEvent()`, which no longer compiles:
 ```kotlin
 @Wire("Wallet", Pin("1a8c15ff"), Pin("5c1d3e07", WIDENING))
 data class Deposit(

@@ -89,7 +89,9 @@ class UowEventSpec : FunSpec({
     }
 
     test("a versioned event does not give its JSON away without its version") {
-        shouldThrow<UnsupportedOperationException> { First.Deposited(walletId, 5).integrationEvent() }.message shouldBe
+        val deposited: ModelEvent<*> = First.Deposited(walletId, 5)
+
+        shouldThrow<UnsupportedOperationException> { deposited.integrationEvent() }.message shouldBe
             "Deposited is a versioned event: UowEvent.integrationEvents has its JSON together with its version"
     }
 })
