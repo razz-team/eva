@@ -33,11 +33,12 @@ sealed class TrialEvent : ModelEvent<WalletId> {
     data class NotVersioned(override val modelId: WalletId) : TrialEvent()
 
     /** Holds a type that hides something, and says itself how that type is written. */
-    @Wire("Trial", Pin("c70b2912"))
+    @Wire("Trial", Pin("5fd155a3"))
     data class Served(
         override val modelId: WalletId,
         @Serializable(TraineeAsText::class) val by: Trainee,
         val from: @Serializable(TraineeAsText::class) Trainee,
+        val all: List<@Serializable(TraineeAsText::class) Trainee>,
     ) : TrialEvent(), VersionedEvent<WalletId>
 
     abstract class NobodyRaises : TrialEvent(), VersionedEvent<WalletId>

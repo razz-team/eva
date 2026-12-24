@@ -28,22 +28,23 @@ private fun KClass<*>.hiddenProperty(seen: MutableSet<KClass<*>>): String? {
         property.hiddenBy()?.let { "$simpleName.${property.name} is $it" }
     }
     return here
-        ?: properties.filterNot { it.hasSerializer() }.firstNotNullOfOrNull { it.returnType.hiddenProperty(seen) }
+        ?: properties.filterNot { it.hasAnnotation<Serializable>() }
+            .firstNotNullOfOrNull { it.returnType.hiddenProperty(seen) }
         ?: sealedSubclasses.firstNotNullOfOrNull { it.hiddenProperty(seen) }
 }
 
-private fun KType.hiddenProperty(seen: MutableSet<KClass<*>>): String? =
-    (classifier as? KClass<*>)?.hiddenProperty(seen)
+private fun KType.hiddenProperty(seen: MutableSet<KClass<*>>): String? = when {
+    // it names a serializer, so its class does not decide what is written
+    hasAnnotation<Serializable>() -> null
+    else -> (classifier as? KClass<*>)?.hiddenProperty(seen)
         ?: arguments.firstNotNullOfOrNull { it.type?.hiddenProperty(seen) }
+}
 
 // The parents' too, private ones included, as far up as the parents are serializable themselves.
 private fun KClass<*>.writtenProperties(): List<KProperty<*>> {
     if (!isWrittenByItsProperties()) return listOf()
     return declaredMemberProperties + superclasses.flatMap { it.writtenProperties() }
 }
-
-private fun KProperty<*>.hasSerializer(): Boolean =
-    hasAnnotation<Serializable>() || returnType.hasAnnotation<Serializable>()
 
 @OptIn(ExperimentalSerializationApi::class)
 private fun KProperty<*>.hiddenBy(): String? = when {
