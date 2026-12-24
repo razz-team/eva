@@ -1278,7 +1278,7 @@ An event that writes `integrationEvent()` by hand is read by hand too: each cons
 
 Annotate the event with `@Wire` and the name of its model, implement `VersionedEvent`, and delete `integrationEvent()`, which no longer compiles:
 ```kotlin
-@Wire("Wallet", Pin("1a8c15ff"), Pin("5c1d3e07", WIDENING))
+@Wire("Wallet", Pin("161a65c2"), Pin("ef7747ef", WIDENING))
 data class Deposit(
     override val modelId: Wallet.Id,
     val walletAmount: ULong,
@@ -1313,9 +1313,52 @@ class DepositConsumer(private val events: EventFormat) : EventConsumer {
 |---|---|---|
 | none | Only fields with a default were added. Older and newer consumers read each other's events | any order |
 | `WIDENING` | Older consumers cannot read the event, and it still reads all that is older. A field was removed, or an enum value or a sealed case was added | the consumers |
-| `BREAKING` | Neither side reads the other. A type or a meaning changed, or a field without a default was added | no order is safe for the events already on their way: raise a new event beside the old one instead |
+| `BREAKING` | Neither side reads the other. A type or a meaning changed, or a field without a default was added | the consumers, with a fallback for older events: see below |
 
-A removed field is `WIDENING` even if it had a default. So is a renamed one if `@JsonNames` keeps its old name, and without that it is `BREAKING`. A pin covers the pins before it, so an old pin that was edited or removed fails the check as well.
+A removed field is `WIDENING` even if it had a default. So is a renamed one if `@JsonNames` keeps its old name, and without that it is `BREAKING`. To rename only the property in Kotlin, keep its name in the JSON with `@SerialName`: the pin stays the same. A pin covers the pins before it, so an old pin that was edited or removed fails the check as well.
+
+**Making a breaking change.** A consumer that is not deployed again can only read the old JSON. So either the producer goes on publishing it, or all consumers learn the new one first. Take the first of three ways that fits.
+
+*Both shapes fit in one class.* Put the new field beside the old one and fill both. That is compatible, so only the producer is deployed:
+```kotlin
+@Wire("Wallet", Pin("161a65c2"), Pin("ef7747ef", WIDENING), Pin("490b552e"))
+data class Deposit(
+    override val modelId: Wallet.Id,
+    val walletAmount: ULong,
+    val depositAmount: ULong,
+    val money: Money? = null,
+) : WalletEvent(), VersionedEvent<Wallet.Id> {
+
+    val paid: Money get() = money ?: Money(depositAmount.toLong() * 100, "EUR")
+}
+```
+A getter is not published, so it can hold the fallback for older events. Each consumer moves to `paid` when it is deployed the next time. When all have, and no event from before the new field can come back, remove the old field and the default of the new one with a `WIDENING` pin.
+
+*All consumers can be deployed first.* Keep the event's name, append a `BREAKING` pin, and keep the old class for reading, with the pins it had. It stays outside `WalletEvent`, because two events of a model cannot have one name. Write the fallback once, next to the event:
+```kotlin
+@Wire("Wallet", Pin("161a65c2"), Pin("ef7747ef", WIDENING), Pin("5d27ff7c", BREAKING))
+data class Deposit(override val modelId: Wallet.Id, val money: Money) : WalletEvent(), VersionedEvent<Wallet.Id>
+
+object BeforeMoney {
+    @Wire("Wallet", Pin("161a65c2"), Pin("ef7747ef", WIDENING))
+    data class Deposit(
+        override val modelId: Wallet.Id,
+        val walletAmount: ULong,
+        val depositAmount: ULong,
+    ) : VersionedEvent<Wallet.Id> {
+        override val modelName get() = "Wallet"
+    }
+}
+
+fun IntegrationModelEvent.deposit(events: EventFormat): Deposit? = try {
+    read<Deposit>(events)
+} catch (_: TooOldException) {
+    read<BeforeMoney.Deposit>(events)?.let { Deposit(it.modelId, Money(it.depositAmount.toLong() * 100, "EUR")) }
+}
+```
+Every consumer calls `event.deposit(events)`. Deploy them all, and then the producer. A consumer that was forgotten fails with a `TooNewException`. Under a new name it would miss the events in silence.
+
+*Some consumer cannot be deployed in time.* Raise a new event beside the old one, and the old one first: `raiseEvent(Deposit(..), DepositSettled(..))`. Consumers of the old event do not look at the new one, and each can move when it has read past the first pair: older events have no second one. If it moves between the two of a pair, it handles that change twice. Their ids differ, so it has to recognise them by their `uowId`. Stop raising the old event when nobody listens to it any more.
 
 **The version travels in one column** of `model_events`, `event_version`. A consumer of your own passes it on when it builds the `IntegrationModelEvent`: `version = row.eventVersion?.let(EventVersion::parse)`.
 
