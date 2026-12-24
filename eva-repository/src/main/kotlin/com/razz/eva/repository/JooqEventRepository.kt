@@ -1,10 +1,8 @@
 package com.razz.eva.repository
 
-import com.razz.eva.domain.ModelEvent
-import com.razz.eva.domain.ModelWithPrincipalEvent
-import com.razz.eva.domain.Principal
+import com.razz.eva.domain.ModelId
+import com.razz.eva.events.IntegrationModelEvent
 import com.razz.eva.events.UowEvent
-import com.razz.eva.events.UowEvent.ModelEventId
 import com.razz.eva.events.db.tables.ModelEvents.MODEL_EVENTS
 import com.razz.eva.events.db.tables.UowEvents.UOW_EVENTS
 import com.razz.eva.events.db.tables.records.ModelEventsRecord
@@ -12,17 +10,13 @@ import com.razz.eva.events.db.tables.records.UowEventsRecord
 import com.razz.eva.persistence.PersistenceException
 import com.razz.eva.persistence.PersistenceException.UniqueUowEventRecordViolationException
 import com.razz.eva.persistence.executor.QueryExecutor
-import com.razz.eva.repository.Fake.FakeModelEvent
+import com.razz.eva.repository.Fake.FakeId
 import com.razz.eva.serialization.json.JsonFormat.json
 import com.razz.eva.tracing.contextMap
 import io.opentelemetry.api.OpenTelemetry
 import io.opentelemetry.api.common.AttributeKey
 import io.opentelemetry.api.common.Attributes
 import io.opentelemetry.api.trace.Span
-import kotlinx.serialization.json.JsonObject
-import kotlinx.serialization.json.JsonPrimitive
-import kotlinx.serialization.json.buildJsonObject
-import kotlinx.serialization.json.put
 import org.jooq.DSLContext
 import org.jooq.InsertQuery
 import org.jooq.Record
@@ -37,11 +31,7 @@ class JooqEventRepository(
 
     override suspend fun warmup() {
         toUERecord(Fake.uowEvent)
-        toMERecord(
-            uowEvent = Fake.uowEvent,
-            eventId = FakeModelEvent.eventId,
-            modelEvent = FakeModelEvent,
-        )
+        toMERecord(FakeId, Fake.uowEvent.integrationEvents.single())
         val select = dslContext.selectFrom(MODEL_EVENTS)
             .limit(1)
         queryExecutor.executeSelect(
@@ -51,32 +41,29 @@ class JooqEventRepository(
         )
     }
 
-    private fun toMERecord(
-        uowEvent: UowEvent,
-        eventId: ModelEventId,
-        modelEvent: ModelEvent<*>,
-    ): ModelEventsRecord {
-        val payloadString = modelEvent.payload(uowEvent.principal).toString()
+    private fun toMERecord(modelId: ModelId<*>, event: IntegrationModelEvent): ModelEventsRecord {
+        val payloadString = event.payload.toString()
         val payloadSize = payloadString.utf8SizeInBytes()
 
         if (payloadSize > maxEventPayloadSize) {
             throw PersistenceException.EventPayloadTooLargeException(
-                modelId = modelEvent.modelId,
-                modelEventId = eventId.uuidValue(),
-                eventId = uowEvent.id.uuidValue(),
+                modelId = modelId,
+                modelEventId = event.id.toUUID(),
+                eventId = event.uowId.toUUID(),
                 payloadSize = payloadSize,
                 maxEventPayloadSize = maxEventPayloadSize,
             )
         }
 
         return ModelEventsRecord().apply {
-            id = eventId.uuidValue()
-            uowId = uowEvent.id.uuidValue()
-            modelId = modelEvent.modelId.stringValue()
-            name = modelEvent.eventName()
-            modelName = modelEvent.modelName
-            occurredAt = uowEvent.occurredAt
+            id = event.id.toUUID()
+            uowId = event.uowId.toUUID()
+            this.modelId = event.modelId.stringValue()
+            name = event.eventName.toString()
+            modelName = event.modelName.toString()
+            occurredAt = event.occurredAt
             payload = payloadString
+            event.version?.let { eventVersion = it.toString() }
         }
     }
 
@@ -131,12 +118,8 @@ class JooqEventRepository(
             )
         }
 
-        val modelEventRs = uowEvent.modelEvents.map { (id, event) ->
-            toMERecord(
-                uowEvent = uowEvent,
-                eventId = id,
-                modelEvent = event,
-            ).also {
+        val modelEventRs = uowEvent.modelEvents.zip(uowEvent.integrationEvents) { (_, modelEvent), event ->
+            toMERecord(modelEvent.modelId, event).also {
                 val tracingContext = contextMap(openTelemetry.propagators.textMapPropagator)
                 if (tracingContext.isNotEmpty()) {
                     it.tracingContext = json.encodeToString(tracingContext)
@@ -159,22 +142,6 @@ class JooqEventRepository(
             dslContext = dslContext,
             jooqQuery = query,
         )
-    }
-
-    private fun ModelEvent<*>.payload(principal: Principal<*>): JsonObject {
-        return when (this) {
-            is ModelWithPrincipalEvent -> {
-                val principalPayload = buildJsonObject {
-                    put("principalId", principal.id.toString())
-                    put("principalName", principal.name.toString())
-                    put("principalContext", JsonObject(principal.context().mapValues { JsonPrimitive(it.value) }))
-                }
-                return JsonObject(principalPayload + integrationEvent())
-            }
-            else -> {
-                integrationEvent()
-            }
-        }
     }
 
     private fun String.utf8SizeInBytes(): Int {

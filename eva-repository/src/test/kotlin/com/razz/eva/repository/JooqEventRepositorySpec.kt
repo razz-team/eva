@@ -5,11 +5,17 @@ import com.razz.eva.domain.DepartmentEvent.OrphanedDepartmentCreated
 import com.razz.eva.domain.DepartmentId.Companion.randomDepartmentId
 import com.razz.eva.domain.EmployeeEvent.EmailChanged
 import com.razz.eva.domain.EmployeeEvent.EmployeeCreated
+import com.razz.eva.domain.EmployeeId
 import com.razz.eva.domain.EmployeeId.Companion.randomEmployeeId
+import com.razz.eva.domain.ModelWithPrincipalEvent
 import com.razz.eva.domain.Name
+import com.razz.eva.domain.Pin
 import com.razz.eva.domain.Principal
 import com.razz.eva.domain.Principal.Id
 import com.razz.eva.domain.Ration
+import com.razz.eva.domain.VersionedEvent
+import com.razz.eva.domain.Wire
+import com.razz.eva.events.EventFormat
 import com.razz.eva.events.UowEvent
 import com.razz.eva.events.UowEvent.ModelEventId
 import com.razz.eva.events.UowEvent.UowName
@@ -42,6 +48,14 @@ data class Params(
     override val idempotencyKey: IdempotencyKey,
 ) : UowParams<Params> {
     override fun serialization() = serializer()
+}
+
+@Wire("Employee", Pin("b9b02d66"))
+data class Praised(
+    override val modelId: EmployeeId,
+    val words: String,
+) : VersionedEvent<EmployeeId>, ModelWithPrincipalEvent<EmployeeId> {
+    override val modelName: String get() = "Employee"
 }
 
 class JooqEventRepositorySpec : BehaviorSpec({
@@ -331,6 +345,50 @@ class JooqEventRepositorySpec : BehaviorSpec({
                         ),
                     )
                 }
+            }
+        }
+    }
+
+    Given("a unit of work with a versioned event") {
+        val dslContext = DSL.using(POSTGRES)
+        val queryExecutor = FakeMemorizingQueryExecutor()
+        val praised = Praised(randomEmployeeId(), "well done")
+        val eventId = ModelEventId.random()
+        val uowEvent = UowEvent(
+            id = UowEvent.Id.random(),
+            uowName = UowName("TestUow"),
+            principal = TestPrincipal,
+            modelEvents = listOf(eventId to praised),
+            idempotencyKey = null,
+            params = "{}",
+            occurredAt = now,
+            eventFormat = EventFormat(json.serializersModule),
+        )
+
+        When("it is saved") {
+            JooqEventRepository(queryExecutor, dslContext).add(uowEvent)
+
+            Then("the row has all its properties, the principal and the version") {
+                queryExecutor.executionHistory.last() shouldBe QueryExecuted(
+                    dslContext,
+                    dslContext.insertQuery(MODEL_EVENTS).also {
+                        it.addRecord(
+                            ModelEventsRecord().apply {
+                                this.id = eventId.uuidValue()
+                                this.uowId = uowEvent.id.uuidValue()
+                                this.modelId = praised.modelId.stringValue()
+                                this.name = "Praised"
+                                this.modelName = "Employee"
+                                this.occurredAt = now
+                                this.payload =
+                                    """{"principalId":"THIS_IS_SINGLETON","principalName":"TEST_PRINCIPAL",""" +
+                                    """"principalContext":{"AGENT":"Mozilla/5.0 (X11; Linux x86_64)"},""" +
+                                    """"modelId":{"id":"${praised.modelId.id}"},"words":"well done"}"""
+                                this.eventVersion = "1 b9b02d66"
+                            },
+                        )
+                    },
+                )
             }
         }
     }

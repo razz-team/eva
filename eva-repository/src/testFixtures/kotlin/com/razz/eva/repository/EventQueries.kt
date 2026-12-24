@@ -1,6 +1,7 @@
 package com.razz.eva.repository
 
 import com.razz.eva.IdempotencyKey
+import com.razz.eva.events.EventVersion
 import com.razz.eva.events.IntegrationModelEvent
 import com.razz.eva.events.IntegrationModelEvent.EventId
 import com.razz.eva.events.IntegrationModelEvent.EventName
@@ -45,7 +46,8 @@ class EventQueries(
             modelId = ModelId(record.modelId),
             modelName = ModelName(record.modelName),
             occurredAt = record.occurredAt,
-            payload = json.parseToJsonElement(record.payload).jsonObject
+            payload = json.parseToJsonElement(record.payload).jsonObject,
+            version = record.eventVersion?.let(EventVersion::parse),
         ) to Json.parseToJsonElement(record.tracingContext).jsonObject
 
     suspend fun getUowEvent(idempotencyKey: IdempotencyKey): PersistedUowEvent {

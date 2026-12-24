@@ -5,6 +5,7 @@ import com.razz.eva.domain.Model
 import com.razz.eva.domain.ModelEvent
 import com.razz.eva.domain.ModelId
 import com.razz.eva.domain.Principal
+import com.razz.eva.events.EventFormat
 import com.razz.eva.events.EventPublisher
 import com.razz.eva.events.UowEvent
 import com.razz.eva.persistence.ConnectionMode
@@ -33,7 +34,13 @@ class Persisting(
     private val eventRepository: EventRepository,
     private val eventPublisher: EventPublisher = NoopEventPublisher,
     private val paramsSerializer: ParamsSerializer,
+    private val eventFormat: EventFormat? = null,
 ) {
+
+    init {
+        val events = modelRepos.eventTypes()
+        if (eventFormat == null) EventFormat.checkNoneIsVersioned(events) else eventFormat.check(events)
+    }
 
     constructor(
         transactionManager: TransactionManager<*>,
@@ -106,6 +113,7 @@ class Persisting(
                     idempotencyKey = row.idempotencyKey,
                     params = row.serialized(paramsSerializer),
                     occurredAt = startedAt,
+                    eventFormat = eventFormat,
                 )
             }
         }
