@@ -1,8 +1,5 @@
 package com.razz.eva.eventbus
 
-import com.razz.eva.domain.ModelEvent
-import com.razz.eva.domain.ModelWithPrincipalEvent
-import com.razz.eva.domain.Principal
 import com.razz.eva.events.EventConsumer
 import com.razz.eva.events.EventPublisher
 import com.razz.eva.events.IntegrationModelEvent
@@ -16,10 +13,6 @@ import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
-import kotlinx.serialization.json.JsonObject
-import kotlinx.serialization.json.JsonPrimitive
-import kotlinx.serialization.json.buildJsonObject
-import kotlinx.serialization.json.put
 import java.io.Closeable
 import java.util.concurrent.Executors.newSingleThreadExecutor
 
@@ -60,18 +53,7 @@ class InMemoryEventBus(
         if (consumingJob?.isActive != true) {
             throw IllegalStateException("Event bus was closed or was not started and can't accept new events")
         }
-        uowEvent.modelEvents.forEach { (id, event) ->
-            val integrationEvent = IntegrationModelEvent(
-                id = IntegrationModelEvent.EventId(id.uuidValue()),
-                eventName = IntegrationModelEvent.EventName(event.eventName()),
-                uowId = IntegrationModelEvent.UowId(uowEvent.id.uuidValue()),
-                modelId = IntegrationModelEvent.ModelId(event.modelId.stringValue()),
-                modelName = IntegrationModelEvent.ModelName(event.modelName),
-                occurredAt = uowEvent.occurredAt,
-                payload = event.payload(uowEvent.principal),
-            )
-            flow.emit(integrationEvent)
-        }
+        uowEvent.integrationEvents.forEach { flow.emit(it) }
     }
 
     private data class EventKey(
@@ -81,21 +63,5 @@ class InMemoryEventBus(
 
     override fun close() {
         consumingJob?.cancel()
-    }
-
-    private fun ModelEvent<*>.payload(principal: Principal<*>): JsonObject {
-        return when (this) {
-            is ModelWithPrincipalEvent -> {
-                val principalPayload = buildJsonObject {
-                    put("principalId", principal.id.toString())
-                    put("principalName", principal.name.toString())
-                    put("principalContext", JsonObject(principal.context().mapValues { JsonPrimitive(it.value) }))
-                }
-                return JsonObject(principalPayload + integrationEvent())
-            }
-            else -> {
-                integrationEvent()
-            }
-        }
     }
 }
