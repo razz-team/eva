@@ -86,26 +86,32 @@ class Persisting(
         now: Instant,
         persistOrder: PersistOrder,
         connectionMode: ConnectionMode,
-    ): Pair<List<UowEvent>, List<Model<*, *>>> =
-        inTransaction(now, connectionMode) { persisting, startedAt ->
-            modelChanges.inWriteOrder(persistOrder).forEach { change ->
-                change.persist(persisting)
-            }
-            entityChanges.forEach { change ->
-                change.persist(persisting)
-            }
-            rows.map { row ->
-                UowEvent(
-                    id = row.id,
-                    uowName = UowName(row.uowName),
-                    principal = principal,
-                    modelEvents = row.modelEvents.map { ModelEventId.random() to it },
-                    idempotencyKey = row.idempotencyKey,
-                    params = row.serialized(paramsSerializer),
-                    occurredAt = startedAt,
-                )
+    ): Pair<List<UowEvent>, List<Model<*, *>>> {
+        val persisting = PersistingAccumulator(modelRepos, entityRepos)
+        modelChanges.inWriteOrder(persistOrder).forEach { it.persist(persisting) }
+        entityChanges.forEach { it.persist(persisting) }
+        val uowEvents = rows.map { row ->
+            UowEvent(
+                id = row.id,
+                uowName = UowName(row.uowName),
+                principal = principal,
+                modelEvents = row.modelEvents.map { ModelEventId.random() to it },
+                idempotencyKey = row.idempotencyKey,
+                params = row.serialized(paramsSerializer),
+                occurredAt = now,
+            )
+        }
+        val eventWrites = uowEvents.map { uowEvent ->
+            FlushWrite(eventRepository.sendsAtOnce()) {
+                eventRepository.add(uowEvent)
+                null
             }
         }
+        val flushed = transactionManager.inTransaction(connectionMode) { _ ->
+            flush(persisting.writes + eventWrites, transactionalContext(now))
+        }
+        return uowEvents to flushed
+    }
 
     internal suspend fun publish(uowEvent: UowEvent) {
         eventPublisher.publish(uowEvent)
@@ -121,30 +127,11 @@ class Persisting(
         }
     }
 
-    private suspend fun inTransaction(
-        now: Instant,
-        connectionMode: ConnectionMode,
-        block: (PersistingAccumulator, Instant) -> List<UowEvent>,
-    ): Pair<List<UowEvent>, List<Model<*, *>>> {
-        val persisting = PersistingAccumulator(modelRepos, entityRepos)
-        val uowEvents = block(persisting, now)
-        val rows = uowEvents.map { uowEvent ->
-            FlushWrite(eventRepository.sendsAtOnce()) {
-                eventRepository.add(uowEvent)
-                listOf()
-            }
-        }
-        val flushed = transactionManager.inTransaction(connectionMode) { _ ->
-            flush(persisting.writes + rows, transactionalContext(now))
-        }
-        return uowEvents to flushed
-    }
-
     // Neighbours that are sent at once go together. Any other write runs alone: after every write before it has
     // succeeded, and before any behind it starts.
     private suspend fun flush(writes: List<FlushWrite>, context: TransactionalContext): List<Model<*, *>> {
         val pipelining = transactionManager.supportsPipelining()
-        val flushed = mutableListOf<Model<*, *>>()
+        val flushed = mutableListOf<Model<*, *>?>()
         val together = mutableListOf<FlushWrite>()
         for (write in writes) {
             if (pipelining && write.sentAtOnce) {
@@ -155,7 +142,7 @@ class Persisting(
                 flushed += write(context)
             }
         }
-        return flushed + sendTogether(together, context)
+        return (flushed + sendTogether(together, context)).filterNotNull()
     }
 
     // UNDISPATCHED: each write runs in this thread up to its first wait, and by then its statement is with the driver.
@@ -164,8 +151,8 @@ class Persisting(
     private suspend fun sendTogether(
         writes: List<FlushWrite>,
         context: TransactionalContext,
-    ): List<Model<*, *>> = supervisorScope {
-        writes.map { write -> async(start = CoroutineStart.UNDISPATCHED) { write(context) } }.flatMap { it.await() }
+    ): List<Model<*, *>?> = supervisorScope {
+        writes.map { write -> async(start = CoroutineStart.UNDISPATCHED) { write(context) } }.map { it.await() }
     }
 }
 

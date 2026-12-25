@@ -4,8 +4,8 @@ import com.razz.eva.domain.Model
 
 /**
  * The order in which a unit of work's model writes reach the database. It is part of the unit of work's
- * [BaseUnitOfWork.Configuration]. Model events keep registration order whatever the order is. In [Registration]
- * and [Custom] order the entity changes are written after the model changes, in registration order.
+ * [BaseUnitOfWork.Configuration]. Model events keep registration order whatever the order is. The
+ * entity changes are written after the model changes, in registration order.
  */
 sealed interface PersistOrder {
 

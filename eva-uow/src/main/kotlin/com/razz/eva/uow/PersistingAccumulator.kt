@@ -22,9 +22,9 @@ import kotlin.reflect.KClass
 /** One write of a flush. [sentAtOnce]: the driver has all of it before it first waits for an answer. */
 internal class FlushWrite(
     val sentAtOnce: Boolean,
-    private val write: suspend (TransactionalContext) -> List<Model<*, *>>,
+    private val write: suspend (TransactionalContext) -> Model<*, *>?,
 ) {
-    suspend operator fun invoke(context: TransactionalContext): List<Model<*, *>> = write(context)
+    suspend operator fun invoke(context: TransactionalContext): Model<*, *>? = write(context)
 }
 
 /** Collects the writes of a flush in the order they are registered. */
@@ -39,24 +39,24 @@ internal class PersistingAccumulator(
 
     override fun <ID : ModelId<out Comparable<*>>, M : Model<ID, *>> add(model: M) {
         val repo = modelRepos.repoFor(model)
-        accumulate(ADD_MODEL, repo) { context -> listOf(repo.add(context, model)) }
+        accumulate(ADD_MODEL, repo) { context -> repo.add(context, model) }
     }
 
     override fun <ID : ModelId<out Comparable<*>>, M : Model<ID, *>> update(model: M) {
         val repo = modelRepos.repoFor(model)
-        accumulate(UPDATE_MODEL, repo) { context -> listOf(repo.update(context, model)) }
+        accumulate(UPDATE_MODEL, repo) { context -> repo.update(context, model) }
     }
 
     override fun <ID : ModelId<out Comparable<*>>, M : Model<ID, *>> touch(model: M) {
         val repo = modelRepos.repoFor(model)
-        accumulate(TOUCH_MODEL, repo) { context -> listOf(repo.touch(context, model)) }
+        accumulate(TOUCH_MODEL, repo) { context -> repo.touch(context, model) }
     }
 
     override fun <E : CreatableEntity> add(entity: E) {
         val repo = entityRepos.repoFor(entity)
         accumulate(ADD_ENTITY, repo) { context ->
             repo.add(context, entity)
-            listOf()
+            null
         }
     }
 
@@ -64,7 +64,7 @@ internal class PersistingAccumulator(
         val repo = entityRepos.updatableRepoFor(entity)
         accumulate(UPDATE_ENTITY, repo) { context ->
             repo.update(context, entity)
-            listOf()
+            null
         }
     }
 
@@ -72,7 +72,7 @@ internal class PersistingAccumulator(
         val repo = entityRepos.deletableRepoFor(entity)
         accumulate(DELETE_ENTITY, repo) { context ->
             repo.delete(context, entity)
-            listOf()
+            null
         }
     }
 
@@ -80,14 +80,14 @@ internal class PersistingAccumulator(
         val repo = entityRepos.keyDeletableRepoFor<E, K>(entityClass)
         accumulate(DELETE_BY_KEY, repo) { context ->
             repo.delete(context, key)
-            listOf()
+            null
         }
     }
 
     private fun accumulate(
         kind: RepositoryWrite,
         repo: Any,
-        write: suspend (TransactionalContext) -> List<Model<*, *>>,
+        write: suspend (TransactionalContext) -> Model<*, *>?,
     ) {
         accumulated += FlushWrite(kind.sentAtOnceBy(repo), write)
     }
