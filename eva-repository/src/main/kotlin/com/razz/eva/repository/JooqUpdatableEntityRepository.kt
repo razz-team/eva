@@ -26,9 +26,10 @@ abstract class JooqUpdatableEntityRepository<E : UpdatableEntity, R : BaseEntity
             setRecord(record)
             addConditions(entityCondition(entity))
         }
-        val updated = queryExecutor.executeStore(
+        val updated = queryExecutor.executeUpdate(
+            context = context,
             dslContext = dslContext,
-            jooqQuery = updateQuery,
+            updateQuery = updateQuery,
             table = table,
         )
         return when (updated.size) {

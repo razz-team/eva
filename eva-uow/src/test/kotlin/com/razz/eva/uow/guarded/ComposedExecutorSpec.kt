@@ -3,7 +3,6 @@ package com.razz.eva.uow.guarded
 import com.razz.eva.domain.Department
 import com.razz.eva.domain.Department.OrphanedDepartment
 import com.razz.eva.domain.Department.OwnedDepartment
-import com.razz.eva.domain.DepartmentEvent.OrphanedDepartmentCreated
 import com.razz.eva.domain.DepartmentId
 import com.razz.eva.domain.DepartmentId.Companion.randomDepartmentId
 import com.razz.eva.domain.DeptAggregate
@@ -12,7 +11,6 @@ import com.razz.eva.domain.EmployeeEvent.DepartmentChanged
 import com.razz.eva.domain.EmployeeId
 import com.razz.eva.domain.EmployeeId.Companion.randomEmployeeId
 import com.razz.eva.domain.Model
-import com.razz.eva.domain.ModelState.NewState.Companion.newState
 import com.razz.eva.domain.ModelState.PersistentState.Companion.persistentState
 import com.razz.eva.domain.Ration.BUBALEH
 import com.razz.eva.domain.Version.Companion.V1
@@ -620,57 +618,6 @@ class ComposedExecutorSpec : FunSpec({
             asked shouldBe listOf()
             exceptionsCounted("AddsEach", false) shouldBe 0
             exceptionsCounted("Unanswered", false) shouldBe 1
-        }
-
-        test("under Unspecified, a batch of one class and kind belongs to the one unit that writes into it") {
-            val unspecified = Configuration(persistOrder = PersistOrder.Unspecified)
-            val first = Department.newDepartment("First", randomEmployeeId(), 1, BUBALEH)
-            val second = Department.newDepartment("Second", randomEmployeeId(), 1, BUBALEH)
-            val renamed: Department<*> = department("Renamed")
-            val adds = { name: String, dept: Department<*>, asked: MutableList<String> ->
-                unitOf<StepParams>(
-                    name, unspecified, EmployeesGuarded, unguardedTypes, { _, _ -> asked += name; name },
-                ) { add(dept) }
-            }
-            // the repository names the batch's first model, though the second broke the index
-            coEvery { departments.add(any(), any<List<Department<*>>>()) } throws modelTaken(first)
-            val bothAdd = mutableListOf<String>()
-            shouldThrow<UniqueModelRecordViolationException> {
-                uowx.compose(TestPrincipal, null)
-                    .then(adds("AddsFirst", first, bothAdd)) { StepParams(null) }
-                    .then(adds("AddsSecond", second, bothAdd)) { StepParams(null) }
-                    .execute()
-            }
-            bothAdd shouldBe listOf()
-            coEvery { departments.add(any(), any<List<Department<*>>>()) } throws modelTaken(second)
-            val oneAdds = mutableListOf<String>()
-            val (_, answer) = uowx.compose(TestPrincipal, null)
-                .then(unitOf<StepParams>("Renames", unspecified, EmployeesGuarded, unguardedTypes, { _, _ ->
-                    oneAdds += "Renames"
-                    "Renames"
-                }) { update(renamed) { rename("Again") } }) { StepParams(null) }
-                .then(adds("AddsSecond", second, oneAdds)) { StepParams(null) }
-                .execute()
-            oneAdds shouldBe listOf("AddsSecond")
-            answer shouldBe "AddsSecond"
-            events.map { it.uowName.toString() } shouldBe listOf("Renames")
-            events.clear()
-            coEvery { departments.add(any(), any<List<Department<*>>>()) } answers { secondArg() }
-            coEvery {
-                departments.add(any(), match<List<Department<*>>> { batch -> batch.any { it.id() == second.id() } })
-            } throws modelTaken(second)
-            val orphanId = randomDepartmentId()
-            val orphan = OrphanedDepartment(
-                orphanId, "Orphan", 1, BUBALEH, newState(OrphanedDepartmentCreated(orphanId, "Orphan", 1, BUBALEH)),
-            )
-            val otherClass = mutableListOf<String>()
-            val (_, owned) = uowx.compose(TestPrincipal, null)
-                .then(adds("AddsOrphan", orphan, otherClass)) { StepParams(null) }
-                .then(adds("AddsSecond", second, otherClass)) { StepParams(null) }
-                .execute()
-            otherClass shouldBe listOf("AddsSecond")
-            owned shouldBe "AddsSecond"
-            events.map { it.uowName.toString() } shouldBe listOf("AddsOrphan")
         }
 
         test("a failure no unit owns is rethrown, and no onFailure runs") {
@@ -1367,60 +1314,34 @@ class ComposedExecutorSpec : FunSpec({
             coVerify(exactly = 1) { departments.update(any(), any<Department<*>>()) }
         }
 
-        for (order in listOf(PersistOrder.Registration, PersistOrder.Unspecified)) {
-            test("an unguarded model touched, updated at another version and extended again still fails, in $order") {
-                val dept: Department<*> = department("Touched")
-                val reread: Department<*> = OrphanedDepartment(
-                    dept.id(), dept.name, dept.headcount, dept.ration, persistentState(version(2), null),
-                )
-                val configuration = Configuration(persistOrder = order)
-                val failed = shouldThrow<StaleRecordException> {
-                    uowx.compose(TestPrincipal, null)
-                        .then(unit("First", configuration) { touch(dept) }) { StepParams(null) }
-                        .then(unit("Second", configuration) { update(reread) { rename("Second") } }) {
-                            StepParams(null)
-                        }
-                        .then(unit("Third", configuration) {
-                            val held = roundtrip { p -> p(reread) }
-                            update(held) { rename("Third") }
-                        }) { StepParams(null) }
-                        .execute()
-                }
-                failed.modelIds shouldBe setOf(dept.id())
-                failed.tableName shouldBe "OrphanedDepartment"
-                noWrites()
+        test("an unguarded model touched, updated at another version and extended again still fails") {
+            val dept: Department<*> = department("Touched")
+            val reread: Department<*> = OrphanedDepartment(
+                dept.id(), dept.name, dept.headcount, dept.ration, persistentState(version(2), null),
+            )
+            val failed = shouldThrow<StaleRecordException> {
+                uowx.compose(TestPrincipal, null)
+                    .then(unit("First") { touch(dept) }) { StepParams(null) }
+                    .then(unit("Second") { update(reread) { rename("Second") } }) {
+                        StepParams(null)
+                    }
+                    .then(unit("Third") {
+                        val held = roundtrip { p -> p(reread) }
+                        update(held) { rename("Third") }
+                    }) { StepParams(null) }
+                    .execute()
             }
+            failed.modelIds shouldBe setOf(dept.id())
+            failed.tableName shouldBe "OrphanedDepartment"
+            noWrites()
         }
     }
 
     context("persist order") {
         fun ordered(order: PersistOrder) = Configuration(persistOrder = order)
 
-        test("Unspecified with Registration writes in registration order, one row after the other") {
-            val x = employee(department = home.id())
-            val y = employee(department = home.id())
-            uowx.compose(TestPrincipal, null)
-                .then(moves("First", ordered(PersistOrder.Unspecified))) { proving(x) }
-                .then(moves("Second", ordered(PersistOrder.Registration))) { proving(y) }
-                .execute()
-            coVerify(exactly = 2) { employees.update(any(), any<Employee>()) }
-            coVerify(exactly = 0) { employees.update(any(), any<List<Employee>>()) }
-        }
-
-        test("Unspecified throughout writes unordered, in batches") {
-            val x = employee(department = home.id())
-            val y = employee(department = home.id())
-            uowx.compose(TestPrincipal, null)
-                .then(moves("First", ordered(PersistOrder.Unspecified))) { proving(x) }
-                .then(moves("Second", ordered(PersistOrder.Unspecified))) { proving(y) }
-                .execute()
-            coVerify(exactly = 0) { employees.update(any(), any<Employee>()) }
-            coVerify(exactly = 1) { employees.update(any(), any<List<Employee>>()) }
-        }
-
-        test("one custom order is kept; two different ones, or one beside Unspecified, are refused before the write") {
-            val x = employee(department = home.id())
-            val y = employee(department = home.id())
+        test("one custom order is kept; two different ones are refused before the write") {
+            val (lower, higher) = List(2) { employee(department = home.id()) }.sortedBy { it.id().stringValue() }
             val byId = PersistOrder.Custom { a, b -> a.id().stringValue().compareTo(b.id().stringValue()) }
             val reversed = PersistOrder.Custom { a, b -> b.id().stringValue().compareTo(a.id().stringValue()) }
             val written = mutableListOf<EmployeeId>()
@@ -1428,22 +1349,20 @@ class ComposedExecutorSpec : FunSpec({
                 secondArg<Employee>().also { written += it.id() }
             }
             uowx.compose(TestPrincipal, null)
-                .then(moves("First", ordered(byId))) { proving(x) }
-                .then(moves("Second", ordered(PersistOrder.Registration))) { proving(y) }
+                .then(moves("First", ordered(byId))) { proving(higher) }
+                .then(moves("Second", ordered(PersistOrder.Registration))) { proving(lower) }
                 .execute()
-            written shouldBe listOf(x.id(), y.id()).sortedBy { it.stringValue() }
+            written shouldBe listOf(lower.id(), higher.id())
             clearMocks(employees)
             events.clear()
-            for (other in listOf(reversed, PersistOrder.Unspecified)) {
-                shouldThrow<IllegalStateException> {
-                    uowx.compose(TestPrincipal, null)
-                        .then(moves("First", ordered(byId))) { proving(employee(department = home.id())) }
-                        .then(moves("Second", ordered(other))) { proving(employee(department = home.id())) }
-                        .execute()
-                }.message shouldBe "First writes in one order, and its units carry [$byId, $other]. Give its units " +
-                    "one PersistOrder.Custom, a named object or a data class, or none"
-                noWrites()
-            }
+            shouldThrow<IllegalStateException> {
+                uowx.compose(TestPrincipal, null)
+                    .then(moves("First", ordered(byId))) { proving(employee(department = home.id())) }
+                    .then(moves("Second", ordered(reversed))) { proving(employee(department = home.id())) }
+                    .execute()
+            }.message shouldBe "First writes in one order, and its units carry [$byId, $reversed]. Give its units " +
+                "one PersistOrder.Custom, a named object or a data class, or none"
+            noWrites()
         }
     }
 })

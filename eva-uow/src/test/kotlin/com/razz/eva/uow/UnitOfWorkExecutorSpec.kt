@@ -592,7 +592,7 @@ class UnitOfWorkExecutorSpec : BehaviorSpec({
             val persisting = mockk<Persisting>(relaxed = true)
 
             every { unitOfWork.name() } returns "MockOfCreateDepartmentUow"
-            every { rawUnitOfWork.configuration().persistOrder } returns PersistOrder.Unspecified
+            every { rawUnitOfWork.configuration().persistOrder } returns PersistOrder.Registration
             every { rawUnitOfWork.configuration().writeTxScope } returns WriteTxScope.FLUSH
 
             val uowx = UnitOfWorkExecutor(
@@ -613,13 +613,13 @@ class UnitOfWorkExecutorSpec : BehaviorSpec({
                         modelChanges = listOf(),
                         entityChanges = listOf(),
                         now = clock.instant(),
-                        persistOrder = PersistOrder.Unspecified,
+                        persistOrder = PersistOrder.Registration,
                         connectionMode = REQUIRE_NEW,
                     )
                 } returns Pair(uowEvent(), listOf(anotherModel, department))
                 every { rawUnitOfWork.configuration() } returns
-                    Configuration(StaleRecordFixedRetry(1, ofMillis(100)), PersistOrder.Unspecified)
-                val changes = AccumulatedChanges(department, null, ChangesAccumulator(), PersistOrder.Unspecified)
+                    Configuration(StaleRecordFixedRetry(1, ofMillis(100)), PersistOrder.Registration)
+                val changes = AccumulatedChanges(department, null, ChangesAccumulator(), PersistOrder.Registration)
                 coEvery {
                     rawUnitOfWork.tryPerform(TestPrincipal, eq(params))
                 } returns changes
@@ -640,7 +640,7 @@ class UnitOfWorkExecutorSpec : BehaviorSpec({
                                 modelChanges = changes.modelChangesToPersist,
                                 entityChanges = changes.entityChangesToPersist,
                                 now = clock.instant(),
-                                persistOrder = PersistOrder.Unspecified,
+                                persistOrder = PersistOrder.Registration,
                                 connectionMode = REQUIRE_NEW,
                             )
                         }
@@ -710,11 +710,11 @@ class UnitOfWorkExecutorSpec : BehaviorSpec({
             And("UnitOfWork has one retry and persisting saves result on second attempt") {
                 val retry = mockk<StaleRecordFixedRetry>()
                 val ex = StaleRecordException(depId, "department")
-                every { rawUnitOfWork.configuration() } returns Configuration(retry, PersistOrder.Unspecified)
+                every { rawUnitOfWork.configuration() } returns Configuration(retry, PersistOrder.Registration)
                 every { retry.getNextDelay(eq(0), eq(ex)) } returns ofMillis(0)
                 coEvery {
                     rawUnitOfWork.tryPerform(TestPrincipal, eq(params))
-                } returns AccumulatedChanges(department, null, ChangesAccumulator(), PersistOrder.Unspecified)
+                } returns AccumulatedChanges(department, null, ChangesAccumulator(), PersistOrder.Registration)
                 coEvery {
                     persisting.persist(
                         uowName = "MockOfCreateDepartmentUow",
@@ -723,7 +723,7 @@ class UnitOfWorkExecutorSpec : BehaviorSpec({
                         modelChanges = listOf(),
                         entityChanges = listOf(),
                         now = clock.instant(),
-                        persistOrder = PersistOrder.Unspecified,
+                        persistOrder = PersistOrder.Registration,
                         connectionMode = REQUIRE_NEW,
                     )
                 } throws ex andThen Pair(uowEvent(), listOf(department))
@@ -742,12 +742,12 @@ class UnitOfWorkExecutorSpec : BehaviorSpec({
             And("UnitOfWork has one retry and returns onFailure result on second attempt") {
                 val retry = mockk<StaleRecordFixedRetry>()
                 val ex = StaleRecordException(depId, "department")
-                every { rawUnitOfWork.configuration() } returns Configuration(retry, PersistOrder.Unspecified)
+                every { rawUnitOfWork.configuration() } returns Configuration(retry, PersistOrder.Registration)
                 every { retry.getNextDelay(eq(0), eq(ex)) } returns ofMillis(0)
                 every { retry.getNextDelay(eq(1), eq(ex)) } returns null
                 coEvery {
                     rawUnitOfWork.tryPerform(TestPrincipal, eq(params))
-                } returns AccumulatedChanges(department, null, ChangesAccumulator(), PersistOrder.Unspecified)
+                } returns AccumulatedChanges(department, null, ChangesAccumulator(), PersistOrder.Registration)
                 coEvery {
                     persisting.persist(
                         "MockOfCreateDepartmentUow",
@@ -756,7 +756,7 @@ class UnitOfWorkExecutorSpec : BehaviorSpec({
                         listOf(),
                         listOf(),
                         ofEpochMilli(0),
-                        PersistOrder.Unspecified,
+                        PersistOrder.Registration,
                         REQUIRE_NEW,
                     )
                 } throws ex andThenThrows ex
@@ -951,10 +951,10 @@ class UnitOfWorkExecutorSpec : BehaviorSpec({
             val persisting = mockk<Persisting>(relaxed = true)
             every { unitOfWork.name() } returns uowName
             every { rawUnitOfWork.configuration() } returns
-                Configuration(StaleRecordFixedRetry(1, ofMillis(0)), persistOrder = PersistOrder.Unspecified)
+                Configuration(StaleRecordFixedRetry(1, ofMillis(0)), persistOrder = PersistOrder.Registration)
             coEvery {
                 rawUnitOfWork.tryPerform(TestPrincipal, eq(params))
-            } returns AccumulatedChanges(department, null, ChangesAccumulator(), PersistOrder.Unspecified)
+            } returns AccumulatedChanges(department, null, ChangesAccumulator(), PersistOrder.Registration)
             val metricReader = InMemoryMetricReader.create()
             val uowx = UnitOfWorkExecutor(
                 persisting = persisting,
@@ -973,7 +973,7 @@ class UnitOfWorkExecutorSpec : BehaviorSpec({
                         modelChanges = listOf(),
                         entityChanges = listOf(),
                         now = clock.instant(),
-                        persistOrder = PersistOrder.Unspecified,
+                        persistOrder = PersistOrder.Registration,
                         connectionMode = REQUIRE_NEW,
                     )
                 } throws ex andThen Pair(uowEvent(), listOf(department))
@@ -1011,7 +1011,7 @@ class UnitOfWorkExecutorSpec : BehaviorSpec({
                         modelChanges = listOf(),
                         entityChanges = listOf(),
                         now = clock.instant(),
-                        persistOrder = PersistOrder.Unspecified,
+                        persistOrder = PersistOrder.Registration,
                         connectionMode = REQUIRE_NEW,
                     )
                 } throws ex
@@ -1038,7 +1038,7 @@ class UnitOfWorkExecutorSpec : BehaviorSpec({
                         modelChanges = listOf(),
                         entityChanges = listOf(),
                         now = clock.instant(),
-                        persistOrder = PersistOrder.Unspecified,
+                        persistOrder = PersistOrder.Registration,
                         connectionMode = REQUIRE_NEW,
                     )
                 } returns Pair(uowEvent(), listOf(department))
@@ -1062,7 +1062,7 @@ class UnitOfWorkExecutorSpec : BehaviorSpec({
                         modelChanges = listOf(),
                         entityChanges = listOf(),
                         now = clock.instant(),
-                        persistOrder = PersistOrder.Unspecified,
+                        persistOrder = PersistOrder.Registration,
                         connectionMode = REQUIRE_NEW,
                     )
                 } throws ex
@@ -1089,7 +1089,7 @@ class UnitOfWorkExecutorSpec : BehaviorSpec({
                         modelChanges = listOf(),
                         entityChanges = listOf(),
                         now = clock.instant(),
-                        persistOrder = PersistOrder.Unspecified,
+                        persistOrder = PersistOrder.Registration,
                         connectionMode = REQUIRE_NEW,
                     )
                 } throws ex

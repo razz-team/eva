@@ -207,18 +207,15 @@ class ChangesDsl internal constructor(
     }
 
     // A child's configuration is not used under a parent, except a custom persist order: it carries up, so the
-    // parent writes the rows of the whole tree in it. A child in Registration or Unspecified leaves the parent's
-    // order. Another custom order than the parent's (its own, or one a sibling carried up) is refused, and so is a
-    // custom one under an Unspecified parent: the tree has one order or none.
+    // parent writes the rows of the whole tree in it. A child in Registration leaves the parent's order. Another
+    // custom order than the parent's (its own, or one a sibling carried up) is refused: the tree has one order.
     private fun carriedOrder(childName: String, childOrder: PersistOrder): PersistOrder = when (childOrder) {
         PersistOrder.Registration -> persistOrder
-        PersistOrder.Unspecified -> persistOrder
         is PersistOrder.Custom -> when (val own = persistOrder) {
             PersistOrder.Registration -> childOrder
             is PersistOrder.Custom -> own.also {
                 check(own == childOrder) { conflictingOrders(childName, childOrder) }
             }
-            PersistOrder.Unspecified -> error(conflictingOrders(childName, childOrder))
         }
     }
 

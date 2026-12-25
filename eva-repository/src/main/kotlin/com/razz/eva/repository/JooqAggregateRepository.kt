@@ -79,7 +79,7 @@ abstract class JooqAggregateRepository<ID, MID, A, AE, R>(
 
     // Owned rows are not touched.
     override suspend fun <ME : A> touch(context: TransactionalContext, model: ME): ME {
-        val record = touchRecord(model)
+        val record = touchRecord(context, model)
         @Suppress("UNCHECKED_CAST")
         return fromRecord(record, persistentState(record), model.ownedModels()) as ME
     }

@@ -31,12 +31,17 @@ import com.razz.eva.persistence.ConnectionMode.REQUIRE_EXISTING
 import com.razz.eva.persistence.ConnectionMode.REQUIRE_NEW
 import com.razz.eva.persistence.DummyConnection
 import com.razz.eva.persistence.WithCtxConnectionTransactionManager
+import com.razz.eva.persistence.executor.FakeMemorizingQueryExecutor
+import com.razz.eva.persistence.executor.PipeliningQueryExecutor
+import com.razz.eva.persistence.executor.QueryExecutor
 import com.razz.eva.repository.DeletableEntityRepository
 import com.razz.eva.repository.EntityRepos
 import com.razz.eva.repository.EntityRepository
 import com.razz.eva.repository.EventRepository
+import com.razz.eva.repository.JooqEventRepository
 import com.razz.eva.repository.ModelRepos
 import com.razz.eva.repository.ModelRepository
+import com.razz.eva.repository.TagRepository
 import com.razz.eva.repository.TransactionalContext
 import com.razz.eva.repository.TransactionalContext.Companion.transactionalContext
 import com.razz.eva.repository.hasEntityRepo
@@ -47,18 +52,12 @@ import com.razz.eva.uow.ChangesAccumulator
 import com.razz.eva.uow.DeleteEntity
 import com.razz.eva.uow.DeleteEntityByKey
 import com.razz.eva.uow.ExecutionStep
-import com.razz.eva.uow.ExecutionStep.EntitiesAdded
-import com.razz.eva.uow.ExecutionStep.EntitiesDeleted
-import com.razz.eva.uow.ExecutionStep.EntitiesDeletedByKey
-import com.razz.eva.uow.ExecutionStep.EntitiesUpdated
 import com.razz.eva.uow.ExecutionStep.EntityAdded
 import com.razz.eva.uow.ExecutionStep.EntityDeleted
 import com.razz.eva.uow.ExecutionStep.EntityDeletedByKey
 import com.razz.eva.uow.ExecutionStep.EntityUpdated
 import com.razz.eva.uow.ExecutionStep.ModelAdded
 import com.razz.eva.uow.ExecutionStep.ModelUpdated
-import com.razz.eva.uow.ExecutionStep.ModelsAdded
-import com.razz.eva.uow.ExecutionStep.ModelsUpdated
 import com.razz.eva.uow.ExecutionStep.TransactionFinished
 import com.razz.eva.uow.ExecutionStep.TransactionStarted
 import com.razz.eva.uow.ExecutionStep.UowEventAdded
@@ -85,6 +84,14 @@ import io.mockk.coEvery
 import io.mockk.mockk
 import kotlinx.coroutines.yield
 import kotlinx.serialization.Serializable
+import org.jooq.DMLQuery
+import org.jooq.DSLContext
+import org.jooq.Delete
+import org.jooq.Record
+import org.jooq.SQLDialect
+import org.jooq.StoreQuery
+import org.jooq.Table
+import org.jooq.impl.DSL
 import java.time.Clock
 import java.time.Instant.now
 import java.util.UUID.randomUUID
@@ -313,85 +320,6 @@ class PersistingSpec : BehaviorSpec({
 
             When(
                 "Principal persists changes of same model with${if (supporstPipelining) "" else " no"}" +
-                    " pipelining support and with no promised write order",
-            ) {
-                persister(PersistOrder.Unspecified, REQUIRE_NEW)
-
-                And(
-                    "Persisting history matching grouped models and events from changes" +
-                        " with context created from configured clock",
-                ) {
-                    history should {
-                        it.size shouldBe 11
-                        it[0] shouldBe TransactionStarted(REQUIRE_NEW)
-                        it[1] shouldBe ModelsUpdated(transactionalContext(now), listOf(boss1, boss2))
-                        it[2] shouldBe ModelsUpdated(transactionalContext(now), listOf(department3))
-                        it[3] shouldBe ModelsAdded(transactionalContext(now), listOf(department1, department2))
-                        it[4] shouldBe EntitiesAdded(transactionalContext(now), listOf(tag1, tag2))
-                        it[5] shouldBe EntitiesAdded(
-                            transactionalContext(now),
-                            listOf(rationAllocation1, rationAllocation2),
-                        )
-                        it[6] shouldBe EntitiesUpdated(transactionalContext(now), listOf(tagToUpdate))
-                        it[7] shouldBe EntitiesDeleted(transactionalContext(now), listOf(tagToDelete))
-                        it[8] should { eh ->
-                            eh.shouldBeTypeOf<UowEventAdded>()
-                            eh.uowEvent.occurredAt shouldBe now
-                            eh.uowEvent.uowName shouldBe UowName("Hoba")
-                            eh.uowEvent.modelEvents.map(Pair<*, *>::second) should { vals ->
-                                vals.size shouldBe 5
-                                vals[0] shouldBe OwnedDepartmentCreated(
-                                    departmentId = departmentId1,
-                                    name = "KazahDepartment 1",
-                                    headcount = 1,
-                                    ration = BUBALEH,
-                                    boss = bossId1,
-                                )
-                                vals[1] shouldBe DepartmentChanged(bossId1, oldDepId, departmentId1)
-                                vals[2] shouldBe BossChanged(departmentId3, bossId3, bossId2)
-                                vals[3] shouldBe OwnedDepartmentCreated(
-                                    departmentId = departmentId2,
-                                    name = "KazahDepartment 2",
-                                    headcount = 1,
-                                    ration = BUBALEH,
-                                    boss = bossId2,
-                                )
-                                vals[4] shouldBe DepartmentChanged(bossId2, oldDepId, departmentId2)
-                            }
-                        }
-                        it[9] shouldBe TransactionFinished(REQUIRE_NEW)
-                        it[10] should { eh ->
-                            eh.shouldBeTypeOf<UowEventPublished>()
-                            eh.uowEvent.occurredAt shouldBe now
-                            eh.uowEvent.uowName shouldBe UowName("Hoba")
-                            eh.uowEvent.modelEvents.map(Pair<*, *>::second) should { vals ->
-                                vals.size shouldBe 5
-                                vals[0] shouldBe OwnedDepartmentCreated(
-                                    departmentId = departmentId1,
-                                    name = "KazahDepartment 1",
-                                    headcount = 1,
-                                    ration = BUBALEH,
-                                    boss = bossId1,
-                                )
-                                vals[1] shouldBe DepartmentChanged(bossId1, oldDepId, departmentId1)
-                                vals[2] shouldBe BossChanged(departmentId3, bossId3, bossId2)
-                                vals[3] shouldBe OwnedDepartmentCreated(
-                                    departmentId = departmentId2,
-                                    name = "KazahDepartment 2",
-                                    headcount = 1,
-                                    ration = BUBALEH,
-                                    boss = bossId2,
-                                )
-                                vals[4] shouldBe DepartmentChanged(bossId2, oldDepId, departmentId2)
-                            }
-                        }
-                    }
-                }
-            }
-
-            history.clear()
-            When(
-                "Principal persists changes of same model with${if (supporstPipelining) "" else " no"}" +
                     " pipelining support and in registration order",
             ) {
                 persister(PersistOrder.Registration, REQUIRE_NEW)
@@ -599,66 +527,62 @@ class PersistingSpec : BehaviorSpec({
                 }
             }
 
-            listOf(PersistOrder.Unspecified, PersistOrder.Registration).forEach { persistOrder ->
-
-                history.clear()
-                When(
-                    "Principal persists noop changes with${if (supporstPipelining) "" else " no"} pipelining support" +
-                        " and persist order $persistOrder",
-                ) {
-                    val (uowEvent2, _) = persisting.persist(
-                        uowName = "Hoba",
-                        params = params,
-                        principal = TestPrincipal,
-                        modelChanges = listOf(
-                            NoopModel(
-                                OwnedDepartment(
-                                    id = departmentId1,
-                                    name = "KazahDepartment 1",
-                                    headcount = 1,
-                                    ration = BUBALEH,
-                                    boss = bossId1,
-                                    modelState = persistentStateV1(),
-                                ),
-                            ),
-                            NoopModel(
-                                OwnedDepartment(
-                                    id = departmentId2,
-                                    name = "KazahDepartment 2",
-                                    headcount = 1,
-                                    ration = BUBALEH,
-                                    boss = bossId2,
-                                    modelState = persistentStateV1(),
-                                ),
+            history.clear()
+            When(
+                "Principal persists noop changes with${if (supporstPipelining) "" else " no"} pipelining support",
+            ) {
+                val (uowEvent2, _) = persisting.persist(
+                    uowName = "Hoba",
+                    params = params,
+                    principal = TestPrincipal,
+                    modelChanges = listOf(
+                        NoopModel(
+                            OwnedDepartment(
+                                id = departmentId1,
+                                name = "KazahDepartment 1",
+                                headcount = 1,
+                                ration = BUBALEH,
+                                boss = bossId1,
+                                modelState = persistentStateV1(),
                             ),
                         ),
-                        entityChanges = listOf(),
-                        now = clock.instant(),
-                        persistOrder = persistOrder,
-                        connectionMode = REQUIRE_NEW,
-                    )
-                    persisting.publish(uowEvent2)
+                        NoopModel(
+                            OwnedDepartment(
+                                id = departmentId2,
+                                name = "KazahDepartment 2",
+                                headcount = 1,
+                                ration = BUBALEH,
+                                boss = bossId2,
+                                modelState = persistentStateV1(),
+                            ),
+                        ),
+                    ),
+                    entityChanges = listOf(),
+                    now = clock.instant(),
+                    persistOrder = PersistOrder.Registration,
+                    connectionMode = REQUIRE_NEW,
+                )
+                persisting.publish(uowEvent2)
 
-                    And(
-                        "Persisting history matching models and events from changes" +
-                            " with context created from configured clock",
-                    ) {
-                        history should {
-                            it.size shouldBe 4
-                            it[0] shouldBe TransactionStarted(REQUIRE_NEW)
-                            it[1] should { eh ->
-                                eh.shouldBeTypeOf<UowEventAdded>()
-                                eh.uowEvent.occurredAt shouldBe now
-                                eh.uowEvent.uowName shouldBe UowName("Hoba")
-                                eh.uowEvent.modelEvents shouldHaveSize 0
-                            }
-                            it[2] shouldBe TransactionFinished(REQUIRE_NEW)
-                            it[3] should { eh ->
-                                eh.shouldBeTypeOf<UowEventPublished>()
-                                eh.uowEvent.occurredAt shouldBe now
-                                eh.uowEvent.uowName shouldBe UowName("Hoba")
-                                eh.uowEvent.modelEvents shouldHaveSize 0
-                            }
+                And(
+                    "Persisting history matching models and events from changes" +
+                        " with context created from configured clock",
+                ) {
+                    history should {
+                        it.size shouldBe 4
+                        it[0] shouldBe TransactionStarted(REQUIRE_NEW)
+                        it[1] should { eh ->
+                            eh.shouldBeTypeOf<UowEventAdded>()
+                            eh.uowEvent.occurredAt shouldBe now
+                            eh.uowEvent.uowName shouldBe UowName("Hoba")
+                            eh.uowEvent.modelEvents shouldHaveSize 0
+                        }
+                        it[2] shouldBe TransactionFinished(REQUIRE_NEW)
+                        it[3] should { eh ->
+                            eh.shouldBeTypeOf<UowEventPublished>()
+                            eh.uowEvent.occurredAt shouldBe now
+                            eh.uowEvent.uowName shouldBe UowName("Hoba")
+                            eh.uowEvent.modelEvents shouldHaveSize 0
                         }
                     }
                 }
@@ -670,113 +594,32 @@ class PersistingSpec : BehaviorSpec({
         val key2 = Tag.Key(keySubjectId, "priority")
         val key3 = Tag.Key(keySubjectId, "deprecated")
 
-        listOf(PersistOrder.Registration, PersistOrder.Unspecified).forEach { persistOrder ->
-            history.clear()
-            When("Principal persists a touch beside an update in order $persistOrder") {
-                val kept = Department.OrphanedDepartment(
-                    randomDepartmentId(), "kept", 1, BUBALEH, persistentState(V1, null),
-                )
-                persisting.persist(
-                    uowName = "Touch",
-                    params = params,
-                    principal = TestPrincipal,
-                    modelChanges = ChangesAccumulator().apply {
-                        touching(kept)
-                        updating(boss1)
-                    }.withResult(Unit, null, PersistOrder.Registration).modelChangesToPersist,
-                    entityChanges = listOf(),
-                    now = clock.instant(),
-                    persistOrder = persistOrder,
-                    connectionMode = REQUIRE_NEW,
-                )
-
-                Then("The touch is one write of its own, in the transaction") {
-                    val writes = history.drop(1).dropLast(2)
-                    val touch = ModelTouched(transactionalContext(now), kept)
-                    when (persistOrder) {
-                        PersistOrder.Registration -> writes shouldBe listOf(
-                            touch,
-                            ModelUpdated(transactionalContext(now), boss1),
-                        )
-                        PersistOrder.Unspecified -> writes shouldBe listOf(
-                            ModelsUpdated(transactionalContext(now), listOf(boss1)),
-                            touch,
-                        )
-                        is PersistOrder.Custom -> error("not run")
-                    }
-                    history.first() shouldBe TransactionStarted(REQUIRE_NEW)
-                    history.last() shouldBe TransactionFinished(REQUIRE_NEW)
-                }
-            }
-        }
-
         history.clear()
-        When("Principal persists single key deletion with no promised write order") {
-            val (uowEvent3, _) = persisting.persist(
-                uowName = "DeleteByKey",
+        When("Principal persists a touch beside an update") {
+            val kept = Department.OrphanedDepartment(
+                randomDepartmentId(), "kept", 1, BUBALEH, persistentState(V1, null),
+            )
+            persisting.persist(
+                uowName = "Touch",
                 params = params,
                 principal = TestPrincipal,
-                modelChanges = listOf(),
-                entityChanges = listOf(
-                    DeleteEntityByKey(key1, Tag::class),
-                ),
+                modelChanges = ChangesAccumulator().apply {
+                    touching(kept)
+                    updating(boss1)
+                }.withResult(Unit, null, PersistOrder.Registration).modelChangesToPersist,
+                entityChanges = listOf(),
                 now = clock.instant(),
-                persistOrder = PersistOrder.Unspecified,
+                persistOrder = PersistOrder.Registration,
                 connectionMode = REQUIRE_NEW,
             )
-            persisting.publish(uowEvent3)
 
-            Then("Persisting history contains key deletion step") {
-                history should {
-                    it.size shouldBe 5
-                    it[0] shouldBe TransactionStarted(REQUIRE_NEW)
-                    it[1] shouldBe EntitiesDeletedByKey(transactionalContext(now), listOf(key1))
-                    it[2] should { eh ->
-                        eh.shouldBeTypeOf<UowEventAdded>()
-                        eh.uowEvent.uowName shouldBe UowName("DeleteByKey")
-                    }
-                    it[3] shouldBe TransactionFinished(REQUIRE_NEW)
-                    it[4] should { eh ->
-                        eh.shouldBeTypeOf<UowEventPublished>()
-                        eh.uowEvent.uowName shouldBe UowName("DeleteByKey")
-                    }
-                }
-            }
-        }
-
-        history.clear()
-        When("Principal persists multiple key deletions with no promised write order") {
-            val (uowEvent4, _) = persisting.persist(
-                uowName = "BatchDeleteByKey",
-                params = params,
-                principal = TestPrincipal,
-                modelChanges = listOf(),
-                entityChanges = listOf(
-                    DeleteEntityByKey(key1, Tag::class),
-                    DeleteEntityByKey(key2, Tag::class),
-                    DeleteEntityByKey(key3, Tag::class),
-                ),
-                now = clock.instant(),
-                persistOrder = PersistOrder.Unspecified,
-                connectionMode = REQUIRE_NEW,
-            )
-            persisting.publish(uowEvent4)
-
-            Then("Persisting history contains batched key deletion step") {
-                history should {
-                    it.size shouldBe 5
-                    it[0] shouldBe TransactionStarted(REQUIRE_NEW)
-                    it[1] shouldBe EntitiesDeletedByKey(transactionalContext(now), listOf(key1, key2, key3))
-                    it[2] should { eh ->
-                        eh.shouldBeTypeOf<UowEventAdded>()
-                        eh.uowEvent.uowName shouldBe UowName("BatchDeleteByKey")
-                    }
-                    it[3] shouldBe TransactionFinished(REQUIRE_NEW)
-                    it[4] should { eh ->
-                        eh.shouldBeTypeOf<UowEventPublished>()
-                        eh.uowEvent.uowName shouldBe UowName("BatchDeleteByKey")
-                    }
-                }
+            Then("The touch is one write of its own, in the transaction") {
+                history.drop(1).dropLast(2) shouldBe listOf(
+                    ModelTouched(transactionalContext(now), kept),
+                    ModelUpdated(transactionalContext(now), boss1),
+                )
+                history.first() shouldBe TransactionStarted(REQUIRE_NEW)
+                history.last() shouldBe TransactionFinished(REQUIRE_NEW)
             }
         }
 
@@ -794,23 +637,24 @@ class PersistingSpec : BehaviorSpec({
                     DeleteEntityByKey(key2, Tag::class),
                 ),
                 now = clock.instant(),
-                persistOrder = PersistOrder.Unspecified,
+                persistOrder = PersistOrder.Registration,
                 connectionMode = REQUIRE_NEW,
             )
             persisting.publish(uowEvent5)
 
             Then("Persisting history contains both add and key deletion steps") {
                 history should {
-                    it.size shouldBe 6
+                    it.size shouldBe 7
                     it[0] shouldBe TransactionStarted(REQUIRE_NEW)
-                    it[1] shouldBe EntitiesAdded(transactionalContext(now), listOf(newTag))
-                    it[2] shouldBe EntitiesDeletedByKey(transactionalContext(now), listOf(key1, key2))
-                    it[3] should { eh ->
+                    it[1] shouldBe EntityAdded(transactionalContext(now), newTag)
+                    it[2] shouldBe EntityDeletedByKey(transactionalContext(now), key1)
+                    it[3] shouldBe EntityDeletedByKey(transactionalContext(now), key2)
+                    it[4] should { eh ->
                         eh.shouldBeTypeOf<UowEventAdded>()
                         eh.uowEvent.uowName shouldBe UowName("MixedOperations")
                     }
-                    it[4] shouldBe TransactionFinished(REQUIRE_NEW)
-                    it[5] should { eh ->
+                    it[5] shouldBe TransactionFinished(REQUIRE_NEW)
+                    it[6] should { eh ->
                         eh.shouldBeTypeOf<UowEventPublished>()
                         eh.uowEvent.uowName shouldBe UowName("MixedOperations")
                     }
@@ -911,15 +755,56 @@ class PersistingSpec : BehaviorSpec({
                     }
                 }
             }
+        }
+    }
 
-            When("Principal persists with no promised write order") {
-                persist(PersistOrder.Unspecified, REQUIRE_NEW)
+    listOf(true, false).forEach { pipelines ->
+        Given("A repository of eva's on an executor that pipelines, and a transaction manager that does: $pipelines") {
+            val steps = mutableListOf<String>()
+            val executor = object : PipeliningQueryExecutor, QueryExecutor by FakeMemorizingQueryExecutor() {
+                override suspend fun <R : Record> executeQuery(dslContext: DSLContext, jooqQuery: DMLQuery<R>): Int {
+                    val table = (jooqQuery as? Delete<*>)?.let { "tag" } ?: "events"
+                    steps += "start $table"
+                    yield()
+                    steps += "end $table"
+                    return 1
+                }
 
-                Then("The batches run in parallel only where the transaction manager pipelines") {
+                override suspend fun <RIN : Record, ROUT : Record> executeStoreOrAbort(
+                    dslContext: DSLContext,
+                    jooqQuery: StoreQuery<RIN>,
+                    table: Table<ROUT>,
+                ): List<ROUT> = error("not run")
+            }
+            val dslContext = DSL.using(SQLDialect.POSTGRES)
+            val persisting = Persisting(
+                transactionManager = WithCtxConnectionTransactionManager(
+                    connection = { DummyConnection },
+                    setPipelining = { pipelines },
+                ),
+                modelRepos = ModelRepos(),
+                entityRepos = EntityRepos(Tag::class hasEntityRepo TagRepository(executor, dslContext)),
+                eventRepository = JooqEventRepository(executor, dslContext),
+                paramsSerializer = KotlinxParamsSerializer(),
+            )
+
+            When("Principal deletes two entities") {
+                persisting.persist(
+                    uowName = "Deletes",
+                    params = params,
+                    principal = TestPrincipal,
+                    modelChanges = listOf(),
+                    entityChanges = listOf(DeleteEntity(tag1), DeleteEntity(tag2)),
+                    now = now(),
+                    persistOrder = PersistOrder.Registration,
+                    connectionMode = REQUIRE_NEW,
+                )
+
+                Then("The writes and the events are sent together only where the transaction manager pipelines") {
                     steps shouldBe if (pipelines) {
-                        listOf("start OwnedDepartment", "start Employee", "end OwnedDepartment", "end Employee")
+                        listOf("start tag", "start tag", "start events", "end tag", "end tag", "end events")
                     } else {
-                        listOf("start OwnedDepartment", "end OwnedDepartment", "start Employee", "end Employee")
+                        listOf("start tag", "end tag", "start tag", "end tag", "start events", "end events")
                     }
                 }
             }

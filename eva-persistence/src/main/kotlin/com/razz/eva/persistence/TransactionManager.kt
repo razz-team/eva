@@ -82,6 +82,11 @@ abstract class TransactionManager<C>(
             replicaProvider
         }
 
+    /**
+     * Whether a connection takes a statement before it has answered the ones in front of it, and runs them in the order
+     * they came. If so, [inTransaction] must call its block before it first suspends when the transaction is already
+     * open: eva starts the writes of a unit of work one after the other, and that is what keeps them in order.
+     */
     abstract fun supportsPipelining(): Boolean
 
     protected abstract fun wrapConnection(newConn: C): ConnectionWrapper<C>

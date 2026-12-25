@@ -46,16 +46,14 @@ internal fun checkChainConfiguration(uow: GuardedUnitOfWork<*, *, *, *>) {
     }
 }
 
-// One order for the whole chain: a custom one that every unit with one agrees on, and that no unit refuses with
-// Unspecified; otherwise registration order, unless every unit leaves its order unspecified.
+// One order for the whole chain: the custom one that every unit with one agrees on, otherwise registration order.
 internal fun chainOrder(name: String, orders: List<PersistOrder>): PersistOrder {
     val custom = orders.filterIsInstance<PersistOrder.Custom>().distinct()
-    check(custom.size <= 1 && (custom.isEmpty() || PersistOrder.Unspecified !in orders)) {
+    check(custom.size <= 1) {
         "${name.ifEmpty { "A chain" }} writes in one order, and its units carry $orders. Give its units one " +
             "PersistOrder.Custom, a named object or a data class, or none"
     }
-    val unspecified = orders.all { it == PersistOrder.Unspecified }
-    return custom.singleOrNull() ?: if (unspecified) PersistOrder.Unspecified else PersistOrder.Registration
+    return custom.singleOrNull() ?: PersistOrder.Registration
 }
 
 // Builds a unit's result over the chain's changes in memory, before anything is written, as the roundtrip builds it

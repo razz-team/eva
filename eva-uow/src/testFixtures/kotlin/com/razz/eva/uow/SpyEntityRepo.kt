@@ -9,10 +9,6 @@ import com.razz.eva.repository.EntityRepository
 import com.razz.eva.repository.KeyDeletable
 import com.razz.eva.repository.TransactionalContext
 import com.razz.eva.repository.UpdatableEntityRepository
-import com.razz.eva.uow.ExecutionStep.EntitiesAdded
-import com.razz.eva.uow.ExecutionStep.EntitiesDeleted
-import com.razz.eva.uow.ExecutionStep.EntitiesDeletedByKey
-import com.razz.eva.uow.ExecutionStep.EntitiesUpdated
 import com.razz.eva.uow.ExecutionStep.EntityAdded
 import com.razz.eva.uow.ExecutionStep.EntityDeleted
 import com.razz.eva.uow.ExecutionStep.EntityDeletedByKey
@@ -28,30 +24,24 @@ class SpyKeyDeletableEntityRepo<E : DeletableEntity, K : EntityKey<E>>(
         return entity
     }
 
-    override suspend fun add(context: TransactionalContext, entities: List<E>): List<E> {
-        history.add(EntitiesAdded(context, entities))
-        return entities
-    }
+    override suspend fun add(context: TransactionalContext, entities: List<E>): List<E> =
+        entities.map { add(context, it) }
 
     override suspend fun update(context: TransactionalContext, entity: E): E {
         history.add(EntityUpdated(context, entity))
         return entity
     }
 
-    override suspend fun update(context: TransactionalContext, entities: List<E>): List<E> {
-        history.add(EntitiesUpdated(context, entities))
-        return entities
-    }
+    override suspend fun update(context: TransactionalContext, entities: List<E>): List<E> =
+        entities.map { update(context, it) }
 
     override suspend fun delete(context: TransactionalContext, entity: E): Boolean {
         history.add(EntityDeleted(context, entity))
         return true
     }
 
-    override suspend fun delete(context: TransactionalContext, entities: List<E>): Int {
-        history.add(EntitiesDeleted(context, entities))
-        return entities.size
-    }
+    override suspend fun delete(context: TransactionalContext, entities: List<E>): Int =
+        entities.count { delete(context, it) }
 
     override suspend fun delete(context: TransactionalContext, key: K): Boolean {
         history.add(EntityDeletedByKey(context, key))
@@ -59,10 +49,8 @@ class SpyKeyDeletableEntityRepo<E : DeletableEntity, K : EntityKey<E>>(
     }
 
     @JvmName("deleteByKeys")
-    override suspend fun delete(context: TransactionalContext, keys: List<K>): Int {
-        history.add(EntitiesDeletedByKey(context, keys))
-        return keys.size
-    }
+    override suspend fun delete(context: TransactionalContext, keys: List<K>): Int =
+        keys.count { delete(context, it) }
 }
 
 class SpyCreatableEntityRepo(
@@ -74,8 +62,6 @@ class SpyCreatableEntityRepo(
         return entity
     }
 
-    override suspend fun add(context: TransactionalContext, entities: List<CreatableEntity>): List<CreatableEntity> {
-        history.add(EntitiesAdded(context, entities))
-        return entities
-    }
+    override suspend fun add(context: TransactionalContext, entities: List<CreatableEntity>): List<CreatableEntity> =
+        entities.map { add(context, it) }
 }

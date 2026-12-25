@@ -9,7 +9,7 @@ import com.razz.eva.persistence.PersistenceException.ModelRecordConstraintViolat
 import com.razz.eva.persistence.PersistenceException.StaleRecordException
 import com.razz.eva.persistence.PersistenceException.UniqueModelRecordViolationException
 import com.razz.eva.persistence.TransactionManager
-import com.razz.eva.persistence.executor.QueryExecutor
+import com.razz.eva.persistence.executor.PipeliningQueryExecutor
 import com.razz.eva.persistence.executor.QueryExecutor.Companion.matchReturning
 import com.razz.eva.persistence.executor.QueryExecutor.Constraint
 import com.razz.eva.persistence.postgres.PgHelpers.PG_CONNECTION_UNAVAILABLE
@@ -65,7 +65,7 @@ class VertxQueryExecutor(
      * fires for it and it emitted no spans at all before. Pass a real instance to get them.
      */
     private val openTelemetry: OpenTelemetry = noop(),
-) : QueryExecutor {
+) : PipeliningQueryExecutor {
 
     override suspend fun <R : Record> executeSelect(
         dslContext: DSLContext,
@@ -74,7 +74,8 @@ class VertxQueryExecutor(
     ): List<R> {
         return traced(jooqQuery, dslContext) {
             transactionManager.withConnection { connection ->
-                val rows = executeQuery(connection, dslContext, jooqQuery, table.fields(), table)
+                val sql = dslContext.renderNamedParams(jooqQuery)
+                val rows = executeQuery(connection, dslContext, jooqQuery, sql, table.fields(), table)
                 rows.toList()
             }
         }
@@ -97,11 +98,38 @@ class VertxQueryExecutor(
         }
         return traced(jooqQuery, dslContext) {
             transactionManager.inTransaction(REQUIRE_EXISTING) { connection ->
-                val rows = executeQuery(connection, dslContext, jooqQuery, fields, table)
+                val sql = dslContext.renderNamedParams(jooqQuery)
+                val rows = executeQuery(connection, dslContext, jooqQuery, sql, fields, table)
                 rows.toList()
             }
         }
     }
+
+    override suspend fun <RIN : Record, ROUT : Record> executeStoreOrAbort(
+        dslContext: DSLContext,
+        jooqQuery: StoreQuery<RIN>,
+        table: Table<ROUT>,
+    ): List<ROUT> {
+        jooqQuery.setReturning()
+        return traced(jooqQuery, dslContext) {
+            transactionManager.inTransaction(REQUIRE_EXISTING) { connection ->
+                val sql = abortingWithoutRow(dslContext.renderNamedParams(jooqQuery))
+                try {
+                    val rows = executeQuery(connection, dslContext, jooqQuery, sql, table.fields(), table)
+                    rows.toList()
+                } catch (ex: PgException) {
+                    if (ex.saysNoRow()) listOf() else throw ex
+                }
+            }
+        }
+    }
+
+    // An update that matches no row is a success to Postgres, and the statements sent behind it would run. The cast
+    // makes it an error, which aborts the transaction. count(*) is part of the text, so that it is not a constant the
+    // planner would cast up front, and the text is what the Postgres log shows.
+    private fun abortingWithoutRow(sql: String): String = """WITH "written" AS ($sql) $WRITTEN_OR_ERROR"""
+
+    private fun PgException.saysNoRow(): Boolean = errorMessage?.contains(NO_ROW) == true
 
     override suspend fun <R : Record> executeQuery(
         dslContext: DSLContext,
@@ -119,9 +147,10 @@ class VertxQueryExecutor(
         connection: PgConnection,
         dslContext: DSLContext,
         jooqQuery: Query,
+        sql: String,
         fields: Array<out Field<*>>,
         table: Table<R>,
-    ): RowSet<R> = connection.preparedQuery(dslContext.renderNamedParams(jooqQuery)).mapping { row ->
+    ): RowSet<R> = connection.preparedQuery(sql).mapping { row ->
         convertRowToRecord(dslContext, row, fields, table)
     }.execute(bindParams(dslContext, jooqQuery)).coAwait()
 
@@ -308,6 +337,18 @@ class VertxQueryExecutor(
 
     private fun PgException.connectionUnavailable(): Boolean =
         sqlStateClass == C08_CONNECTION_EXCEPTION || sqlState in PG_CONNECTION_UNAVAILABLE
+
+    private companion object {
+        private const val NO_ROW = "eva: the update matched no row"
+        private val WRITTEN_OR_ERROR = """
+            SELECT "written".*
+            FROM (
+                SELECT CASE WHEN count(*) > 0 THEN 1 ELSE CAST('$NO_ROW, rows: ' || count(*) AS int) END AS "one"
+                FROM "written"
+            ) AS "guard"
+            LEFT JOIN "written" ON "guard"."one" = 1
+        """.trimIndent()
+    }
 }
 
 private val PgException.sqlStateClass get() = SQLStateClass.fromCode(sqlState)

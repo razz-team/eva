@@ -3,17 +3,23 @@ package com.razz.eva.repository
 import java.time.Duration
 import java.time.Instant
 
-data class TransactionalContext private constructor(internal val startedAt: Instant) {
+data class TransactionalContext private constructor(
+    internal val startedAt: Instant,
+    /** The write is sent without waiting for its answer, with others behind it. */
+    internal val sentTogether: Boolean,
+) {
 
     operator fun plus(duration: Duration) =
-        TransactionalContext(startedAt.plus(duration))
+        copy(startedAt = startedAt.plus(duration))
 
     operator fun minus(duration: Duration) =
-        TransactionalContext(startedAt.minus(duration))
+        copy(startedAt = startedAt.minus(duration))
+
+    internal fun asSentTogether() = copy(sentTogether = true)
 
     companion object {
         internal fun transactionalContext(startedAt: Instant): TransactionalContext {
-            return TransactionalContext(startedAt)
+            return TransactionalContext(startedAt, sentTogether = false)
         }
     }
 }

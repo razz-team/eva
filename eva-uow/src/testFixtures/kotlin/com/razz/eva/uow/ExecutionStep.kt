@@ -31,24 +31,9 @@ sealed class ExecutionStep {
         val model: M,
     ) : ExecutionStep()
 
-    data class ModelsAdded<ID : ModelId<out Comparable<*>>, M : Model<ID, *>>(
-        val context: TransactionalContext,
-        val models: List<M>,
-    ) : ExecutionStep()
-
-    data class ModelsUpdated<ID : ModelId<out Comparable<*>>, M : Model<ID, *>>(
-        val context: TransactionalContext,
-        val models: List<M>,
-    ) : ExecutionStep()
-
     data class EntityAdded<E : CreatableEntity>(
         val context: TransactionalContext,
         val entity: E,
-    ) : ExecutionStep()
-
-    data class EntitiesAdded<E : CreatableEntity>(
-        val context: TransactionalContext,
-        val entities: List<E>,
     ) : ExecutionStep()
 
     data class EntityUpdated<E : UpdatableEntity>(
@@ -56,29 +41,14 @@ sealed class ExecutionStep {
         val entity: E,
     ) : ExecutionStep()
 
-    data class EntitiesUpdated<E : UpdatableEntity>(
-        val context: TransactionalContext,
-        val entities: List<E>,
-    ) : ExecutionStep()
-
     data class EntityDeleted<E : DeletableEntity>(
         val context: TransactionalContext,
         val entity: E,
     ) : ExecutionStep()
 
-    data class EntitiesDeleted<E : DeletableEntity>(
-        val context: TransactionalContext,
-        val entities: List<E>,
-    ) : ExecutionStep()
-
     data class EntityDeletedByKey<E : DeletableEntity, K : EntityKey<E>>(
         val context: TransactionalContext,
         val key: K,
-    ) : ExecutionStep()
-
-    data class EntitiesDeletedByKey<E : DeletableEntity, K : EntityKey<E>>(
-        val context: TransactionalContext,
-        val keys: List<K>,
     ) : ExecutionStep()
 
     data class UowEventAdded(val uowEvent: UowEvent) : ExecutionStep()
