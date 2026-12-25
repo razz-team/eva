@@ -46,6 +46,12 @@ class RepositoryWriteSpec : FunSpec({
 
     test("a write that a class below eva's overrides is not sent at once, the others are") {
         sentAtOnce(DepartmentRepository(pipelining, dslContext), models) shouldBe listOf(ADD_MODEL, TOUCH_MODEL)
+        val tags = object : TagRepository(pipelining, dslContext) {
+            override suspend fun add(context: TransactionalContext, entity: Tag): Tag = super.add(context, entity)
+            override suspend fun delete(context: TransactionalContext, key: Tag.Key): Boolean =
+                super.delete(context, key)
+        }
+        sentAtOnce(tags, entities) shouldBe listOf(UPDATE_ENTITY, DELETE_ENTITY)
     }
 
     test("nothing is sent at once through an executor that does not pipeline, a wrapped one included") {
