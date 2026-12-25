@@ -147,8 +147,9 @@ class JooqEventRepository(
         }
     }
 
-    // One statement, so one round trip. The main insert is the uow_events one: Postgres runs it before the insert in
-    // the WITH clause, so inserted_at of a unit of work is never later than that of its model events.
+    // One statement, so one round trip. The main insert is the uow_events one, which Postgres 14 to 18 run before the
+    // one in the WITH clause, so inserted_at of a unit of work is never later than that of its model events. Postgres
+    // documents no order for the two, so a spec checks it.
     private fun insertOf(
         uowEventR: UowEventsRecord,
         modelEventRs: List<ModelEventsRecord>,

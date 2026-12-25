@@ -12,10 +12,11 @@ import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.LinkedBlockingQueue
 import kotlin.concurrent.thread
 
-/** Stands between a client and Postgres, delays what passes, and reads which statements the client sent when. */
-class PostgresProxy(host: String, port: Int, private val oneWay: Duration) : Closeable {
+/** Stands between a client and Postgres, and records which statements the client sends when. */
+class PostgresProxy(host: String, port: Int) : Closeable {
     private val server = ServerSocket(0, 50, InetAddress.getLoopbackAddress())
     private val connections = CopyOnWriteArrayList<ProxiedConnection>()
+    @Volatile private var delay = Duration.ZERO
 
     val port: Int = server.localPort
 
@@ -33,10 +34,12 @@ class PostgresProxy(host: String, port: Int, private val oneWay: Duration) : Clo
         }
     }
 
-    /** What the client sent while [block] ran, on whichever connection it sent anything. */
-    suspend fun recording(block: suspend () -> Unit): List<Request> {
+    /** What the client sends while [block] runs, on any connection, with everything that passes [oneWay] later. */
+    suspend fun recording(oneWay: Duration, block: suspend () -> Unit): List<Request> {
         connections.forEach { it.restart() }
+        delay = oneWay
         block()
+        delay = Duration.ZERO
         return connections.flatMap { it.requests() }
     }
 
@@ -54,7 +57,7 @@ class PostgresProxy(host: String, port: Int, private val oneWay: Duration) : Clo
                     if (read < 0) break
                     val bytes = buffer.copyOf(read)
                     onRead(bytes)
-                    passing += Chunk(bytes, System.nanoTime() + oneWay.toNanos())
+                    passing += Chunk(bytes, System.nanoTime() + delay.toNanos())
                 }
             }
             passing += Chunk(byteArrayOf(), 0)

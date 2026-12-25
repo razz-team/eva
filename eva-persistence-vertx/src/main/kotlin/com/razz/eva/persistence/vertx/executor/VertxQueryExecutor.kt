@@ -128,16 +128,7 @@ class VertxQueryExecutor(
     // An update that matches no row is a success to Postgres, and the statements sent behind it would run. The cast
     // makes it an error, which aborts the transaction. count(*) is part of the text, so that it is not a constant the
     // planner would cast up front, and the text is what the Postgres log shows.
-    private fun abortingWithoutRow(sql: String): String =
-        """
-        WITH "written" AS ($sql)
-        SELECT "written".*
-        FROM (
-            SELECT CASE WHEN count(*) > 0 THEN 1 ELSE CAST('$NO_ROW, rows: ' || count(*) AS int) END AS "one"
-            FROM "written"
-        ) AS "guard"
-        LEFT JOIN "written" ON "guard"."one" = 1
-        """.trimIndent()
+    private fun abortingWithoutRow(sql: String): String = """WITH "written" AS ($sql) $WRITTEN_OR_ERROR"""
 
     private fun PgException.saysNoRow(): Boolean =
         sqlState == PG_INVALID_TEXT_REPRESENTATION && errorMessage?.contains(NO_ROW) == true
@@ -351,6 +342,14 @@ class VertxQueryExecutor(
 
     private companion object {
         private const val NO_ROW = "eva: the update matched no row"
+        private val WRITTEN_OR_ERROR = """
+            SELECT "written".*
+            FROM (
+                SELECT CASE WHEN count(*) > 0 THEN 1 ELSE CAST('$NO_ROW, rows: ' || count(*) AS int) END AS "one"
+                FROM "written"
+            ) AS "guard"
+            LEFT JOIN "written" ON "guard"."one" = 1
+        """.trimIndent()
     }
 }
 

@@ -105,6 +105,18 @@ class VertxQueryExecutorReturningSpec : ShouldSpec({
         sqlSlot.captured shouldContain "returning \"store_test\".\"id\", \"store_test\".\"name\""
     }
 
+    should("send the statement as rendered, literals included, when it aborts without a row") {
+        resetMocks()
+        val update = dslContext.updateQuery(storeTable).apply {
+            addValue(storeTable.NAME, DSL.inline("first line\n    second line"))
+        }
+        withContext(Dispatchers.IO + VertxConnectionElement(connection)) {
+            executor.executeStoreOrAbort(dslContext, update, storeTable)
+        }
+
+        sqlSlot.captured shouldContain dslContext.renderNamedParams(update)
+    }
+
     should("reject empty returning fields") {
         val ex = shouldThrow<IllegalArgumentException> {
             executor.executeStore(dslContext, insertQuery(), storeTable, listOf())

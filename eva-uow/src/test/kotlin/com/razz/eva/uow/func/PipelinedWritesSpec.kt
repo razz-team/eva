@@ -156,9 +156,11 @@ class PipelinedWritesSpec : FunSpec({
         dbConfig.password.showPassword(),
     )
 
-    // runs [block] while another transaction holds the row it has written with [update]
+    // Runs [block] while another transaction holds the row it has written with [update]. Postgres ends that transaction
+    // after ten seconds, so a unit of work that waits for the row fails its test instead of hanging it.
     suspend fun holding(update: String, block: suspend () -> Unit) {
         connection().use { other ->
+            other.createStatement().execute("SET idle_in_transaction_session_timeout = '10s'")
             other.autoCommit = false
             other.createStatement().executeUpdate(update) shouldBe 1
             block()
@@ -169,18 +171,29 @@ class PipelinedWritesSpec : FunSpec({
     suspend fun holding(employee: Employee, block: suspend () -> Unit) =
         holding("UPDATE employees SET email = email WHERE id = '${employee.id()}'", block)
 
-    context("round trips") {
-        // far longer than a statement takes to render, so only a real wait counts
-        val oneWay = Duration.ofMillis(25)
+    suspend fun somebodyWaitsForALock() {
+        val waiting = """
+            SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'
+        """
+        connection().use { watching ->
+            withTimeout(5.seconds) {
+                while (watching.createStatement().executeQuery(waiting).run { next() && getInt(1) == 0 }) {
+                    delay(10.milliseconds)
+                }
+            }
+        }
+    }
 
+    context("round trips") {
         suspend fun requestsOf(executor: ExecutorType, updates: Int): List<Request> =
-            PostgresProxy(database.host(), database.port(), oneWay).use { proxy ->
+            PostgresProxy(database.host(), database.port()).use { proxy ->
                 val proxied = moduleOn(executor, DbNodeAddress("127.0.0.1", proxy.port), 1).persisting()
                 val (from, to) = List(2) { storedDept() }
                 val (first, second) = List(2) { storedEmployees(updates, from) }
                 // prepares the statements on the one connection
                 proxied.write(first.map { moved(it, to) })
-                proxy.recording { proxied.write(second.map { moved(it, to) }) }
+                // far longer than the unit of work takes to send its writes, so only a real wait counts
+                proxy.recording(oneWay = Duration.ofMillis(100)) { proxied.write(second.map { moved(it, to) }) }
             }
 
         test("on Vert.x a unit of work takes three, however many models it writes") {
@@ -193,7 +206,7 @@ class PipelinedWritesSpec : FunSpec({
         }
 
         test("on JDBC it takes one for each write, with both event tables in the last, and one for the commit") {
-            requestsOf(ExecutorType.JDBC, updates = 10).last().roundTrip shouldBe 12
+            requestsOf(ExecutorType.JDBC, updates = 3).last().roundTrip shouldBe 5
         }
     }
 
@@ -292,6 +305,13 @@ class PipelinedWritesSpec : FunSpec({
                     .constraintName shouldBe "employees_email_idx"
             }
         }
+
+        test("is what the unit of work is told when a write behind it fails before it is sent") {
+            val lost = moved(stale(), away)
+            val clean = UpdateModel(storedEmployees(1, home).single())
+            shouldThrow<StaleRecordException> { module.persisting().write(listOf(lost, clean)) }
+                .modelIds shouldBe setOf(lost.id)
+        }
     }
 
     context("a write eva does not know") {
@@ -327,6 +347,23 @@ class PipelinedWritesSpec : FunSpec({
                 persisting.write(listOf(moved(lost, to), AddModel(hired(from, unique()))))
             }
             started shouldHaveSize 1
+        }
+
+        test("can catch a lost race and go on in the transaction") {
+            val (from, to) = List(2) { storedDept() }
+            val forgiving = object : EmployeeRepository(module.queryExecutor, module.dslContext) {
+                override suspend fun <ME : Employee> update(context: TransactionalContext, model: ME): ME = try {
+                    super.update(context, model)
+                } catch (_: StaleRecordException) {
+                    @Suppress("UNCHECKED_CAST")
+                    find(model.id()) as ME
+                }
+            }
+            val read = storedEmployees(1, from).single()
+            setup.persisting().write(listOf(moved(read, to)))
+            val hire = hired(from, unique())
+            module.persisting(employees = forgiving).write(listOf(moved(read, to), AddModel(hire)))
+            departmentOf(hire) shouldBe from.id()
         }
 
         test("runs alone when a wrapped executor adds a statement to it") {
@@ -410,9 +447,9 @@ class PipelinedWritesSpec : FunSpec({
     test("a write that fails before it is sent keeps those behind it from being sent") {
         val home = storedDept()
         val (clean, behind) = storedEmployees(2, home)
-        PostgresProxy(database.host(), database.port(), Duration.ZERO).use { proxy ->
+        PostgresProxy(database.host(), database.port()).use { proxy ->
             val proxied = moduleOn(ExecutorType.VERTX, DbNodeAddress("127.0.0.1", proxy.port), 1).persisting()
-            val requests = proxy.recording {
+            val requests = proxy.recording(oneWay = Duration.ZERO) {
                 shouldThrow<IllegalArgumentException> {
                     proxied.write(listOf(UpdateModel(clean), moved(behind, storedDept())))
                 }.message shouldBe "Can update only dirty model"
@@ -429,8 +466,7 @@ class PipelinedWritesSpec : FunSpec({
         }
         holding(held) {
             writing.start()
-            delay(200.milliseconds)
-            writing.isCompleted shouldBe false
+            somebodyWaitsForALock()
             writing.cancel()
         }
         writing.join()

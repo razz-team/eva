@@ -839,8 +839,8 @@ The witness itself is opt-in, but these changes reach every consumer:
 #### Upgrading to 0.49: breaking changes
 
 - **`PersistOrder.Unspecified` is gone.** Delete it, and the unit of work writes in registration order, one statement for each model and entity. It also put the writes of one class into one statement. A unit of work that needs that, such as an import, registers one entity that holds all the rows, and writes them in the `add` of that entity's repository.
-- **The rows of a unit of work's events are written in one statement**, an insert into `uow_events` with the insert into `model_events` in its `WITH` clause. That saves a round trip. The tables, the rows, their order and the exceptions are the same. A `QueryExecutor` that looks for these inserts, and a trace, now sees one statement, the one for `uow_events`.
-- **On Vert.x a unit of work sends its writes without waiting for each answer.** See [Write order](#write-order). Nothing changes on JDBC.
+- **The rows of a unit of work's events are written in one statement**, an insert into `uow_events` with the insert into `model_events` in its `WITH` clause. That saves a round trip when there are model events. The tables, the rows, their order and the exceptions are the same. A `QueryExecutor` that looks for these inserts, and a trace, now sees one statement, the one for `uow_events`.
+- **On Vert.x a unit of work sends its writes without waiting for each answer.** See [Write order](#write-order). A stale record then also shows in the Postgres log, as `invalid input syntax for type integer: "eva: the update matched no row, rows: 0"`: with that error Postgres refuses the writes that were already sent behind it. The unit of work gets `StaleRecordException` as before. Nothing changes on JDBC.
 - **`AbstractJooqRepository.touchRecord` takes the `TransactionalContext` first**, as `updateRecord` does.
 
 #### Returning persisted models with `roundtrip { }`
@@ -1435,12 +1435,12 @@ changes another unit built writes in that unit's order. A composed child's custo
 
 On Vert.x eva sends the writes in this order without waiting for each answer, so a unit of work takes three round trips
 however many models it writes: `BEGIN`, the writes with their events, and `COMMIT`. A statement that the connection has
-not prepared yet takes one more, and so does each time the unit fills the pool's `pipeliningLimit`. The unit of work still stops at its first failure, a stale record included, and gets
-that failure. This holds for the writes that eva's repositories and `JooqEventRepository` implement. A write you
-override or implement yourself, and every write through a wrapped `QueryExecutor`, runs alone as on JDBC: after the
-writes before it have succeeded, and before any behind it starts. It may send several statements or read what the unit
-of work has written so far. To send one statement at a time everywhere, set `pipeliningLimit = 1` in the options of the
-pool.
+not prepared yet takes one more, and so does each time the unit fills the connection's `pipeliningLimit`. The unit of
+work still stops at its first failure, a stale record included, and gets that failure. This holds for the writes that
+eva's repositories and `JooqEventRepository` implement. A write you override or implement yourself, and every write
+through a wrapped `QueryExecutor`, runs alone as on JDBC: after the writes before it have succeeded, and before any
+behind it starts. It may send several statements or read what the unit of work has written so far. To send one statement
+at a time everywhere, set `pipeliningLimit = 1` in the `PgConnectOptions` of the pool.
 
 ### Tracing and Monitoring
 If you care about your system's performance, you want to collect metrics so you can create alerts and investigate issues.

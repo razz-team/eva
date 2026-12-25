@@ -36,7 +36,7 @@ internal class PersistingAccumulator(
 
     private val accumulated = mutableListOf<FlushWrite>()
 
-    val writes: List<FlushWrite> get() = accumulated
+    val writes: List<FlushWrite> = accumulated
 
     override fun <ID : ModelId<out Comparable<*>>, M : Model<ID, *>> add(model: M) {
         val repo = modelRepos.repoFor(model)

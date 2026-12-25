@@ -10,12 +10,12 @@ data class TransactionalContext private constructor(
 ) {
 
     operator fun plus(duration: Duration) =
-        TransactionalContext(startedAt.plus(duration), sentTogether)
+        copy(startedAt = startedAt.plus(duration))
 
     operator fun minus(duration: Duration) =
-        TransactionalContext(startedAt.minus(duration), sentTogether)
+        copy(startedAt = startedAt.minus(duration))
 
-    internal fun asSentTogether() = TransactionalContext(startedAt, sentTogether = true)
+    internal fun asSentTogether() = copy(sentTogether = true)
 
     companion object {
         internal fun transactionalContext(startedAt: Instant): TransactionalContext {
