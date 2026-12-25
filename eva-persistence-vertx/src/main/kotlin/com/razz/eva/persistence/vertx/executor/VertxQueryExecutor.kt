@@ -13,7 +13,6 @@ import com.razz.eva.persistence.executor.PipeliningQueryExecutor
 import com.razz.eva.persistence.executor.QueryExecutor.Companion.matchReturning
 import com.razz.eva.persistence.executor.QueryExecutor.Constraint
 import com.razz.eva.persistence.postgres.PgHelpers.PG_CONNECTION_UNAVAILABLE
-import com.razz.eva.persistence.postgres.PgHelpers.PG_INVALID_TEXT_REPRESENTATION
 import com.razz.eva.persistence.postgres.PgHelpers.PG_UNIQUE_VIOLATION
 import com.razz.eva.tracing.databaseSpan
 import com.razz.eva.tracing.tracingDatabaseQueries
@@ -130,8 +129,7 @@ class VertxQueryExecutor(
     // planner would cast up front, and the text is what the Postgres log shows.
     private fun abortingWithoutRow(sql: String): String = """WITH "written" AS ($sql) $WRITTEN_OR_ERROR"""
 
-    private fun PgException.saysNoRow(): Boolean =
-        sqlState == PG_INVALID_TEXT_REPRESENTATION && errorMessage?.contains(NO_ROW) == true
+    private fun PgException.saysNoRow(): Boolean = errorMessage?.contains(NO_ROW) == true
 
     override suspend fun <R : Record> executeQuery(
         dslContext: DSLContext,
