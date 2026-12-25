@@ -22,7 +22,6 @@ import com.razz.eva.uow.Clocks.fixedUTC
 import com.razz.eva.uow.ExecutionContext
 import com.razz.eva.uow.ExecutionStep
 import com.razz.eva.uow.ExecutionStep.ModelAdded
-import com.razz.eva.uow.ExecutionStep.ModelsAdded
 import com.razz.eva.uow.PersistOrder
 import com.razz.eva.uow.Persisting
 import com.razz.eva.uow.SpyModelRepo
@@ -219,12 +218,10 @@ class PersistOrderCompositionSpec : FunSpec({
 
     Parent.entries.forEach { entry ->
 
-        test("$entry parent: a child in Registration or Unspecified leaves the parent's order as it is") {
-            listOf(PersistOrder.Registration, ascending, PersistOrder.Unspecified).forEach { parentOrder ->
-                listOf(PersistOrder.Registration, PersistOrder.Unspecified).forEach { childOrder ->
-                    val child = composable("Child", childOrder, listOf(model(1)), listOf())
-                    orderOf(parent(entry, parentOrder, model(2), listOf(child))) shouldBe parentOrder
-                }
+        test("$entry parent: a child in Registration leaves the parent's order as it is") {
+            listOf(PersistOrder.Registration, ascending).forEach { parentOrder ->
+                val child = composable("Child", PersistOrder.Registration, listOf(model(1)), listOf())
+                orderOf(parent(entry, parentOrder, model(2), listOf(child))) shouldBe parentOrder
             }
         }
 
@@ -250,19 +247,12 @@ class PersistOrderCompositionSpec : FunSpec({
             }.message shouldBe refusal("Parent", "Child", descending, "Parent", ascending)
         }
 
-        test("$entry parent: a custom child under an Unspecified parent is refused") {
-            val child = composable("Child", ascending, listOf(model(1)), listOf())
-            shouldThrow<IllegalStateException> {
-                orderOf(parent(entry, PersistOrder.Unspecified, model(2), listOf(child)))
-            }.message shouldBe refusal("Parent", "Child", ascending, "Parent", PersistOrder.Unspecified)
-        }
-
         test("$entry parent: a child that registers nothing still carries its order, and is still refused") {
             val empty = composable("Empty", ascending, listOf(), listOf())
             orderOf(parent(entry, PersistOrder.Registration, model(2), listOf(empty))) shouldBe ascending
             shouldThrow<IllegalStateException> {
-                orderOf(parent(entry, PersistOrder.Unspecified, model(2), listOf(empty)))
-            }.message shouldBe refusal("Parent", "Empty", ascending, "Parent", PersistOrder.Unspecified)
+                orderOf(parent(entry, descending, model(2), listOf(empty)))
+            }.message shouldBe refusal("Parent", "Empty", ascending, "Parent", descending)
         }
 
         test("$entry parent: a wrapping family's child carries its order up through its block") {
@@ -329,7 +319,7 @@ class PersistOrderCompositionSpec : FunSpec({
         }
     }
 
-    test("a plain unit of work in Unspecified batches its writes, and in a custom order sorts them") {
+    test("a plain unit of work writes as registered, and in a custom order sorts its writes") {
         val first = model(2)
         val second = model(1)
         fun plain(order: PersistOrder) = { ctx: ExecutionContext ->
@@ -344,8 +334,6 @@ class PersistOrderCompositionSpec : FunSpec({
                 }
             }
         }
-        written(plain(PersistOrder.Unspecified)).map { (it as ModelsAdded<*, *>).models } shouldBe
-            listOf(listOf(first, second))
         written(plain(ascending)).map { (it as ModelAdded<*, *>).model } shouldBe listOf(second, first)
         written(plain(PersistOrder.Registration)).map { (it as ModelAdded<*, *>).model } shouldBe listOf(first, second)
     }

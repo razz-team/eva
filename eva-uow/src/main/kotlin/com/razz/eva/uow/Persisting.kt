@@ -15,15 +15,13 @@ import com.razz.eva.repository.EventRepository
 import com.razz.eva.repository.ModelRepos
 import com.razz.eva.repository.TransactionalContext
 import com.razz.eva.repository.TransactionalContext.Companion.transactionalContext
-import com.razz.eva.uow.PersistingAccumulator.Factory.newPersistingAccumulator
-import com.razz.eva.uow.PersistingMode.PARALLEL_OUT_OF_ORDER
-import com.razz.eva.uow.PersistingMode.SEQUENTIAL_FIFO
+import com.razz.eva.repository.sendsAtOnce
 import com.razz.eva.events.UowEvent.ModelEventId
 import com.razz.eva.events.UowEvent.UowName
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.async
-import kotlinx.coroutines.awaitAll
-import kotlinx.coroutines.coroutineScope
-import kotlinx.coroutines.launch
+import kotlinx.coroutines.supervisorScope
 import java.time.Instant
 
 class Persisting(
@@ -90,7 +88,7 @@ class Persisting(
         persistOrder: PersistOrder,
         connectionMode: ConnectionMode,
     ): Pair<List<UowEvent>, List<Model<*, *>>> =
-        inTransaction(now, persistOrder, connectionMode) { persisting, startedAt ->
+        inTransaction(now, connectionMode) { persisting, startedAt ->
             modelChanges.inWriteOrder(persistOrder).forEach { change ->
                 change.persist(persisting)
             }
@@ -126,47 +124,58 @@ class Persisting(
 
     private suspend fun inTransaction(
         now: Instant,
-        persistOrder: PersistOrder,
         connectionMode: ConnectionMode,
         block: (PersistingAccumulator, Instant) -> List<UowEvent>,
     ): Pair<List<UowEvent>, List<Model<*, *>>> {
-        val persistingMode = when (persistOrder) {
-            PersistOrder.Registration -> SEQUENTIAL_FIFO
-            is PersistOrder.Custom -> SEQUENTIAL_FIFO
-            PersistOrder.Unspecified -> if (transactionManager.supportsPipelining()) {
-                PARALLEL_OUT_OF_ORDER
-            } else {
-                SEQUENTIAL_FIFO
+        val pipelining = transactionManager.supportsPipelining()
+        val persisting = PersistingAccumulator(modelRepos, entityRepos, pipelining)
+        val uowEvents = block(persisting, now)
+        val rows = uowEvents.map { uowEvent ->
+            FlushWrite(pipelining && eventRepository.sendsAtOnce()) {
+                eventRepository.add(uowEvent)
+                listOf()
             }
         }
-        val persisting = newPersistingAccumulator(persistOrder, modelRepos, entityRepos)
-        val uowEvents = block(persisting, now)
         val flushed = transactionManager.inTransaction(connectionMode) { _ ->
-            flush(persisting, uowEvents, transactionalContext(now), persistingMode)
+            flush(persisting.writes + rows, transactionalContext(now))
         }
         return uowEvents to flushed
     }
 
-    private suspend fun flush(
-        accumulator: PersistingAccumulator,
-        uowEvents: List<UowEvent>,
-        context: TransactionalContext,
-        mode: PersistingMode,
-    ): List<Model<*, *>> = when (mode) {
-        PARALLEL_OUT_OF_ORDER -> coroutineScope {
-            val flushed = accumulator.accumulated().map { operation ->
-                async { operation(context) }
+    // Neighbours that are sent at once go together. Any other write runs alone: after every write before it has
+    // succeeded, and before any behind it starts.
+    private suspend fun flush(writes: List<FlushWrite>, context: TransactionalContext): List<Model<*, *>> {
+        val flushed = mutableListOf<Model<*, *>>()
+        val together = mutableListOf<FlushWrite>()
+        for (write in writes) {
+            if (write.sentAtOnce) {
+                together += write
+            } else {
+                flushed += sendTogether(together, context)
+                together.clear()
+                flushed += write(context)
             }
-            // one coroutine for all the rows, so they are inserted in their order
-            launch { uowEvents.forEach { eventRepository.add(it) } }
-            flushed.awaitAll().flatten()
         }
-        SEQUENTIAL_FIFO -> {
-            val flushed = accumulator.accumulated().map { operation ->
-                operation(context)
+        return flushed + sendTogether(together, context)
+    }
+
+    // UNDISPATCHED: each write runs in this thread up to its first wait, and by then its statement is with the driver.
+    // The unit of work gets the first failure in its own order: Postgres refuses what follows a failed statement, so
+    // the writes behind it fail as well, with an error that names no cause.
+    private suspend fun sendTogether(
+        writes: List<FlushWrite>,
+        context: TransactionalContext,
+    ): List<Model<*, *>> {
+        if (writes.isEmpty()) return listOf()
+        return supervisorScope {
+            val sent = mutableListOf<Deferred<List<Model<*, *>>>>()
+            for (write in writes) {
+                val answer = async(start = CoroutineStart.UNDISPATCHED) { write(context.asSentTogether()) }
+                sent += answer
+                // failed before it was sent, so nothing in the database stops the writes behind it
+                if (answer.isCancelled) break
             }
-            uowEvents.forEach { eventRepository.add(it) }
-            flushed.flatten()
+            sent.flatMap { it.await() }
         }
     }
 }

@@ -33,13 +33,14 @@ import com.razz.eva.uow.withFactory
 import io.opentelemetry.api.OpenTelemetry
 import io.opentelemetry.sdk.testing.exporter.InMemoryMetricReader
 import io.opentelemetry.sdk.testing.exporter.InMemorySpanExporter
-import java.sql.Timestamp
 import java.time.Duration
+import java.time.LocalDateTime
+import java.time.ZoneOffset.UTC
 import java.util.*
 import org.jooq.DMLQuery
 import org.jooq.DSLContext
 import org.jooq.Field
-import org.jooq.InsertQuery
+import org.jooq.InsertSetMoreStep
 import org.jooq.Record
 import org.jooq.StoreQuery
 import org.jooq.Table
@@ -117,14 +118,13 @@ class TestModule(config: DatabaseConfig) : TransactionalModule(config) {
         openTelemetry = openTelemetry,
     )
 
+    private val future = now + Duration.ofDays(6)
+
+    // the insert of a unit of work's events, which writes uow_events last
     private val patchingEventsQueryExecutor = object : QueryExecutor by queryExecutor {
         override suspend fun <R : Record> executeQuery(dslContext: DSLContext, jooqQuery: DMLQuery<R>): Int {
-            if (jooqQuery is InsertQuery<*> && jooqQuery.sql.contains("uow_events")) {
-                val occurredAtParam = jooqQuery.getParam("6") as Field<Timestamp>
-                jooqQuery.addValue(
-                    DSL.field("inserted_at", SQLDataType.TIMESTAMP),
-                    occurredAtParam,
-                )
+            if (jooqQuery is InsertSetMoreStep<*>) {
+                jooqQuery.set(DSL.field("inserted_at", SQLDataType.LOCALDATETIME), LocalDateTime.ofInstant(future, UTC))
             }
             return queryExecutor.executeQuery(dslContext, jooqQuery)
         }
@@ -157,7 +157,7 @@ class TestModule(config: DatabaseConfig) : TransactionalModule(config) {
             ),
             paramsSerializer = KotlinxParamsSerializer(),
         ),
-        clock = fixedUTC(now + Duration.ofDays(6)),
+        clock = fixedUTC(future),
         openTelemetry = openTelemetry,
     )
 

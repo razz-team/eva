@@ -89,7 +89,7 @@ abstract class JooqBaseModelRepository<ID, MID, M, ME, R>(
     }
 
     override suspend fun <ME : M> touch(context: TransactionalContext, model: ME): ME {
-        val record = touchRecord(model)
+        val record = touchRecord(context, model)
         @Suppress("UNCHECKED_CAST")
         return fromRecord(record) as ME
     }

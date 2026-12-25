@@ -8,6 +8,7 @@ import com.razz.eva.domain.ModelState.PersistentState.Companion.persistentState
 import com.razz.eva.domain.Version.Companion.version
 import com.razz.eva.persistence.PersistenceException.ConstraintViolation
 import com.razz.eva.persistence.PersistenceException.StaleRecordException
+import com.razz.eva.persistence.executor.PipeliningQueryExecutor
 import com.razz.eva.persistence.executor.QueryExecutor
 import com.razz.jooq.record.BaseModelRecord
 import org.jooq.Condition
@@ -43,6 +44,8 @@ abstract class AbstractJooqRepository<ID, MID, M, ME, R>(
           M : Model<MID, ME>,
           ME : ModelEvent<MID>,
           R : BaseModelRecord<ID> {
+
+    internal val pipelines: Boolean = queryExecutor is PipeliningQueryExecutor
 
     protected abstract fun toRecord(model: M): R
 
@@ -165,9 +168,10 @@ abstract class AbstractJooqRepository<ID, MID, M, ME, R>(
         }
         val updateQuery = prepareUpdate(model, prepareQuery(context, model, dslContext.updateQuery(table)))
         val updated = wrapException(model) {
-            queryExecutor.executeStore(
+            queryExecutor.executeUpdate(
+                context = context,
                 dslContext = dslContext,
-                jooqQuery = updateQuery,
+                updateQuery = updateQuery,
                 table = table,
             )
         }
@@ -182,7 +186,7 @@ abstract class AbstractJooqRepository<ID, MID, M, ME, R>(
     }
 
     // The version is the only column set: record_updated_at stays, since nothing about the model changed.
-    protected suspend fun touchRecord(model: M): R {
+    protected suspend fun touchRecord(context: TransactionalContext, model: M): R {
         require(model.isPersisted()) {
             "Can touch only a stored model with no unsaved changes"
         }
@@ -191,9 +195,10 @@ abstract class AbstractJooqRepository<ID, MID, M, ME, R>(
             addConditions(tableId.eq(dbId(model.id())), version.eq(model.version().version), partitionCond(model))
         }
         val touched = wrapException(model) {
-            queryExecutor.executeStore(
+            queryExecutor.executeUpdate(
+                context = context,
                 dslContext = dslContext,
-                jooqQuery = updateQuery,
+                updateQuery = updateQuery,
                 table = table,
             )
         }

@@ -2,6 +2,7 @@ package com.razz.eva.persistence.postgres
 
 object PgHelpers {
     const val PG_UNIQUE_VIOLATION = "23505"
+    const val PG_INVALID_TEXT_REPRESENTATION = "22P02"
 
     /**
      * Sql states outside class 08 which still mean the connection is unavailable: the three states

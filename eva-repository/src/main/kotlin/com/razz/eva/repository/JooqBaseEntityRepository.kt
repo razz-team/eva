@@ -3,6 +3,7 @@ package com.razz.eva.repository
 import com.razz.eva.domain.CreatableEntity
 import com.razz.eva.paging.Page
 import com.razz.eva.paging.PagedList
+import com.razz.eva.persistence.executor.PipeliningQueryExecutor
 import com.razz.eva.persistence.executor.QueryExecutor
 import com.razz.jooq.record.BaseEntityRecord
 import org.jooq.Condition
@@ -18,6 +19,8 @@ abstract class JooqBaseEntityRepository<E : CreatableEntity, R : BaseEntityRecor
     private val dslContext: DSLContext,
     private val table: Table<R>,
 ) : EntityRepository<E> {
+
+    internal val pipelines: Boolean = queryExecutor is PipeliningQueryExecutor
 
     protected abstract fun toRecord(entity: E): R
 
