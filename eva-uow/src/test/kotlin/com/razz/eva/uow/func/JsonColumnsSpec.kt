@@ -135,13 +135,29 @@ class JsonColumnsSpec : FunSpec({
                     .where(mine(d)).and(d.data.isNotNull).orderBy(DSL.field(DSL.name("found")).desc())
                 select(named).let { data(it, 0) to it.map { row -> row.get(1) } } shouldBe
                     (decimals.reversed() to listOf(3, 3, 3))
-                val united = dsl.select(d.data).from(d).where(mine(d)).and(d.position.eq(0))
-                    .unionAll(dsl.select(e.data).from(e).where(mine(e)).and(e.position.eq(2)))
+                val united = dsl.select(d.data).from(d).where(mine(d)).and(d.position.eq(2))
+                    .unionAll(dsl.select(e.data).from(e).where(mine(e)).and(e.position.eq(0)))
+                    .orderBy(DSL.inline(1))
                 data(select(united), 0) shouldBe listOf(decimals[0], decimals[2])
                 val cte = DSL.name("result").`as`(dsl.select(d.data, d.position).from(d).where(mine(d)))
                 val position = DSL.field(DSL.name("position"), SQLDataType.INTEGER)
                 data(select(dsl.with(cte).select(cte.field(0)).from(cte).where(position.eq(1))), 0) shouldBe
                     listOf(decimals[1])
+            }
+
+            test("an insert that meets its row updates it, and returns what is stored then") {
+                val id = store("""{"n": 1.10}""").single()
+                val upsert = insertOf(listOf(id to """{"n": 12345678901234567.80}""")).apply {
+                    onConflict(Documents.id)
+                    onDuplicateKeyUpdate(true)
+                    addValueForUpdate(Documents.data, DSL.excluded(Documents.data))
+                }
+                val stored = module.transactionManager.inTransaction(REQUIRE_NEW) {
+                    module.queryExecutor.executeStore(dsl, upsert, Documents)
+                }.single()
+                stored.get(Documents.id) shouldBe id
+                stored.get(Documents.data)?.data() shouldBe """{"n": 12345678901234567.80}"""
+                asPostgresHas(checkNotNull(stored.get(Documents.plain)).data()) shouldBe """{"n": 1.10}"""
             }
 
             test("an update returns its own columns and expressions") {

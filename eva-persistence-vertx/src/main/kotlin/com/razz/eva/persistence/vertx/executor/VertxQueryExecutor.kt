@@ -133,6 +133,7 @@ class VertxQueryExecutor(
 
     // The client parses a JSON column before it hands it over, and rounds its decimals to a double. As text it comes
     // the way Postgres has it. The query stays as it is inside: a cast in its own select list breaks its aliases.
+    // Postgres refuses a select here if a WITH of its own inserts, updates or deletes.
     private fun jsonAsText(sql: String, fields: Array<out Field<*>>): String {
         if (fields.none { it.holdsJson() }) return sql
         val names = fields.indices.map { """"c$it"""" }
