@@ -19,7 +19,6 @@ import com.razz.eva.repository.sendsAtOnce
 import com.razz.eva.events.UowEvent.ModelEventId
 import com.razz.eva.events.UowEvent.UowName
 import kotlinx.coroutines.CoroutineStart
-import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.async
 import kotlinx.coroutines.supervisorScope
 import java.time.Instant
@@ -160,23 +159,13 @@ class Persisting(
     }
 
     // UNDISPATCHED: each write runs in this thread up to its first wait, and by then its statement is with the driver.
-    // The unit of work gets the first failure in its own order: Postgres refuses what follows a failed statement, so
-    // the writes behind it fail as well, with an error that names no cause.
+    // The unit of work gets the first failure in its own order. The writes behind it may have run by then: the
+    // transaction rolls back.
     private suspend fun sendTogether(
         writes: List<FlushWrite>,
         context: TransactionalContext,
-    ): List<Model<*, *>> {
-        if (writes.isEmpty()) return listOf()
-        return supervisorScope {
-            val sent = mutableListOf<Deferred<List<Model<*, *>>>>()
-            for (write in writes) {
-                val answer = async(start = CoroutineStart.UNDISPATCHED) { write(context.asSentTogether()) }
-                sent += answer
-                // failed before it was sent, so nothing in the database stops the writes behind it
-                if (answer.isCancelled) break
-            }
-            sent.flatMap { it.await() }
-        }
+    ): List<Model<*, *>> = supervisorScope {
+        writes.map { write -> async(start = CoroutineStart.UNDISPATCHED) { write(context) } }.flatMap { it.await() }
     }
 }
 

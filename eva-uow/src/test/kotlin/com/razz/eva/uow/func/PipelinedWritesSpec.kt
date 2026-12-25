@@ -34,8 +34,6 @@ import com.razz.eva.repository.TransactionalContext
 import com.razz.eva.repository.hasEntityRepo
 import com.razz.eva.repository.hasRepo
 import com.razz.eva.test.domain.persistentStateV1
-import com.razz.eva.test.schema.Tables.EMPLOYEES
-import com.razz.eva.uow.AddEntity
 import com.razz.eva.uow.AddModel
 import com.razz.eva.uow.EntityChange
 import com.razz.eva.uow.ModelChange
@@ -43,15 +41,12 @@ import com.razz.eva.uow.PersistOrder
 import com.razz.eva.uow.PersistedRow
 import com.razz.eva.uow.Persisting
 import com.razz.eva.uow.TestPrincipal
-import com.razz.eva.uow.TouchModel
-import com.razz.eva.uow.UpdateEntity
 import com.razz.eva.uow.UpdateModel
 import com.razz.eva.uow.func.PersistenceBaseSpec.Companion.dbConfig
 import com.razz.eva.uow.params.kotlinx.KotlinxParamsSerializer
 import com.razz.eva.uow.params.kotlinx.UowParams
 import io.kotest.assertions.throwables.shouldThrow
 import io.kotest.core.spec.style.FunSpec
-import io.kotest.matchers.collections.shouldBeEmpty
 import io.kotest.matchers.collections.shouldHaveSize
 import io.kotest.matchers.shouldBe
 import io.opentelemetry.extension.kotlin.asContextElement
@@ -252,48 +247,6 @@ class PipelinedWritesSpec : FunSpec({
             setup.persisting().write(listOf(moved(read, away)))
         }
 
-        test("stops the writes behind it in the database: they take no lock, and wait for none") {
-            val behind = storedEmployees(1, home).single()
-            holding(behind) {
-                withTimeout(5.seconds) {
-                    shouldThrow<StaleRecordException> {
-                        module.persisting().write(listOf(moved(stale(), away), moved(behind, away)))
-                    }
-                }
-            }
-            departmentOf(behind) shouldBe home.id()
-        }
-
-        test("of a touch stops them as well") {
-            val touched = stale()
-            val behind = storedEmployees(1, home).single()
-            holding(behind) {
-                withTimeout(5.seconds) {
-                    shouldThrow<StaleRecordException> {
-                        module.persisting().write(listOf(TouchModel(touched), moved(behind, away)))
-                    }.modelIds shouldBe setOf(touched.id())
-                }
-            }
-        }
-
-        test("of an entity stops them as well") {
-            val behind = Tag.tag(randomUUID(), "held", "before")
-            setup.persisting().write(models = listOf(), entities = listOf(AddEntity(behind)))
-            holding("UPDATE tag SET value = value WHERE subject_id = '${behind.subjectId}'") {
-                withTimeout(5.seconds) {
-                    shouldThrow<IllegalStateException> {
-                        module.persisting().write(
-                            models = listOf(),
-                            entities = listOf(
-                                UpdateEntity(Tag.tag(randomUUID(), "missing", "x")),
-                                UpdateEntity(behind.copy(value = "after")),
-                            ),
-                        )
-                    }.message shouldBe "Entity not found for update"
-                }
-            }
-        }
-
         test("is what the unit of work is told, whatever fails behind it") {
             val taken = storedEmployees(1, home).single().email
             repeat(20) {
@@ -448,20 +401,6 @@ class PipelinedWritesSpec : FunSpec({
                 generateSequence { if (rows.next()) rows.getString(1) to rows.getBoolean(2) else null }.toList()
             }
             stored shouldBe uowEvent.modelEvents.map { (id, _) -> id.uuidValue().toString() to true }
-        }
-    }
-
-    test("a write that fails before it is sent keeps those behind it from being sent") {
-        val home = storedDept()
-        val (clean, behind) = storedEmployees(2, home)
-        PostgresProxy(database.host(), database.port()).use { proxy ->
-            val proxied = moduleOn(ExecutorType.VERTX, DbNodeAddress("127.0.0.1", proxy.port), 1).persisting()
-            val requests = proxy.recording(oneWay = Duration.ZERO) {
-                shouldThrow<IllegalArgumentException> {
-                    proxied.write(listOf(UpdateModel(clean), moved(behind, storedDept())))
-                }.message shouldBe "Can update only dirty model"
-            }
-            requests.flatMap { it.statements }.filter { EMPLOYEES.name in it }.shouldBeEmpty()
         }
     }
 

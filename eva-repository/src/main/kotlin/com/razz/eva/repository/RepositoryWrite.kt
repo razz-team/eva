@@ -5,12 +5,6 @@ import com.razz.eva.domain.DeletableEntity
 import com.razz.eva.domain.EntityKey
 import com.razz.eva.domain.Model
 import com.razz.eva.domain.UpdatableEntity
-import com.razz.eva.persistence.executor.PipeliningQueryExecutor
-import com.razz.eva.persistence.executor.QueryExecutor
-import org.jooq.DSLContext
-import org.jooq.Record
-import org.jooq.Table
-import org.jooq.UpdateQuery
 import kotlin.coroutines.Continuation
 import kotlin.reflect.KClass
 
@@ -55,18 +49,3 @@ internal enum class RepositoryWrite(private val method: String, private val writ
 
 /** As [RepositoryWrite.sentAtOnceBy], for the rows of a unit of work's events. */
 internal fun EventRepository.sendsAtOnce(): Boolean = this is JooqEventRepository && pipelines
-
-/**
- * Runs an update that must match a row. Sent together with other writes, a miss has to stop the ones behind it, which
- * the caller's exception would do too late.
- */
-internal suspend fun <R : Record> QueryExecutor.executeUpdate(
-    context: TransactionalContext,
-    dslContext: DSLContext,
-    updateQuery: UpdateQuery<R>,
-    table: Table<R>,
-): List<R> = if (context.sentTogether && this is PipeliningQueryExecutor) {
-    executeStoreOrAbort(dslContext = dslContext, jooqQuery = updateQuery, table = table)
-} else {
-    executeStore(dslContext = dslContext, jooqQuery = updateQuery, table = table)
-}

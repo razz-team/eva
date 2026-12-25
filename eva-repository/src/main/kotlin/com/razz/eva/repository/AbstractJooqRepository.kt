@@ -152,10 +152,9 @@ abstract class AbstractJooqRepository<ID, MID, M, ME, R>(
         }
         val updateQuery = prepareUpdate(model, prepareQuery(context, model, dslContext.updateQuery(table)))
         val updated = wrapException(model) {
-            queryExecutor.executeUpdate(
-                context = context,
+            queryExecutor.executeStore(
                 dslContext = dslContext,
-                updateQuery = updateQuery,
+                jooqQuery = updateQuery,
                 table = table,
             )
         }
@@ -170,7 +169,7 @@ abstract class AbstractJooqRepository<ID, MID, M, ME, R>(
     }
 
     // The version is the only column set: record_updated_at stays, since nothing about the model changed.
-    protected suspend fun touchRecord(context: TransactionalContext, model: M): R {
+    protected suspend fun touchRecord(model: M): R {
         require(model.isPersisted()) {
             "Can touch only a stored model with no unsaved changes"
         }
@@ -179,10 +178,9 @@ abstract class AbstractJooqRepository<ID, MID, M, ME, R>(
             addConditions(tableId.eq(dbId(model.id())), version.eq(model.version().version), partitionCond(model))
         }
         val touched = wrapException(model) {
-            queryExecutor.executeUpdate(
-                context = context,
+            queryExecutor.executeStore(
                 dslContext = dslContext,
-                updateQuery = updateQuery,
+                jooqQuery = updateQuery,
                 table = table,
             )
         }

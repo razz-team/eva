@@ -13,24 +13,14 @@ import com.razz.eva.repository.RepositoryWrite.UPDATE_ENTITY
 import com.razz.eva.repository.RepositoryWrite.UPDATE_MODEL
 import io.kotest.core.spec.style.FunSpec
 import io.kotest.matchers.shouldBe
-import org.jooq.DSLContext
-import org.jooq.Record
 import org.jooq.SQLDialect.POSTGRES
-import org.jooq.StoreQuery
-import org.jooq.Table
 import org.jooq.impl.DSL
 
 class RepositoryWriteSpec : FunSpec({
 
     val dslContext = DSL.using(POSTGRES)
     val sequential = FakeMemorizingQueryExecutor()
-    val pipelining = object : PipeliningQueryExecutor, QueryExecutor by sequential {
-        override suspend fun <RIN : Record, ROUT : Record> executeStoreOrAbort(
-            dslContext: DSLContext,
-            jooqQuery: StoreQuery<RIN>,
-            table: Table<ROUT>,
-        ): List<ROUT> = executeStore(dslContext, jooqQuery, table)
-    }
+    val pipelining = object : PipeliningQueryExecutor, QueryExecutor by sequential {}
     val models = listOf(ADD_MODEL, UPDATE_MODEL, TOUCH_MODEL)
     val entities = listOf(ADD_ENTITY, UPDATE_ENTITY, DELETE_ENTITY, DELETE_BY_KEY)
 

@@ -89,8 +89,6 @@ import org.jooq.DSLContext
 import org.jooq.Delete
 import org.jooq.Record
 import org.jooq.SQLDialect
-import org.jooq.StoreQuery
-import org.jooq.Table
 import org.jooq.impl.DSL
 import java.time.Clock
 import java.time.Instant.now
@@ -769,12 +767,6 @@ class PersistingSpec : BehaviorSpec({
                     steps += "end $table"
                     return 1
                 }
-
-                override suspend fun <RIN : Record, ROUT : Record> executeStoreOrAbort(
-                    dslContext: DSLContext,
-                    jooqQuery: StoreQuery<RIN>,
-                    table: Table<ROUT>,
-                ): List<ROUT> = error("not run")
             }
             val dslContext = DSL.using(SQLDialect.POSTGRES)
             val persisting = Persisting(
