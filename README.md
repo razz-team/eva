@@ -88,7 +88,7 @@ class Wallet(
 ```
 
 ### Aggregate
-When a model is an aggregate root that owns child models, extend `Aggregate` instead of `Model`. Child models are carried by the aggregate and automatically persisted alongside it in the same transaction.
+When a model is an aggregate root that owns child models or entities, extend `Aggregate` instead of `Model`. What it owns is carried by the aggregate and persisted with it in the same transaction.
 
 ```kotlin
 class Invoice(
@@ -97,7 +97,7 @@ class Invoice(
     val totalAmount: Money,
     val lineItems: List<LineItem>,
     modelState: ModelState<Id, Event>,
-) : Aggregate<Invoice.Id, Event>(id, modelState, lineItems) {
+) : Aggregate<Invoice.Id, Event>(id, modelState, lineItems, listOf()) {
 
     data class Id(override val id: UUID) : ModelId<UUID>
 
@@ -109,7 +109,7 @@ class Invoice(
 }
 ```
 
-The third parameter to `Aggregate` is the list of owned child models. When you `add` or `update` an aggregate through a unit of work, Eva automatically flattens owned children into separate `add`/`update` changes -- new children are inserted, dirty children are updated, and unchanged children are skipped.
+The third parameter to `Aggregate` is the list of owned child models, the fourth the owned entities (see [Owned entities](#owned-entities)). Neither has a default: a list the aggregate does not pass is never written. When you `add` or `update` an aggregate through a unit of work, Eva automatically flattens owned children into separate `add`/`update` changes -- new children are inserted, dirty children are updated, and unchanged children are skipped.
 
 Aggregate repositories extend `JooqAggregateRepository` and implement a three-argument `fromRecord`:
 ```kotlin
@@ -127,17 +127,115 @@ class InvoiceRepository(
     override fun fromRecord(
         record: InvoiceRecord,
         modelState: PersistentState<Invoice.Id, Event>,
-        ownedModels: List<Model<*, *>>,
+        owned: Owned,
     ) = Invoice(
         id = Invoice.Id(record.id),
-        lineItems = ownedModels.filterIsInstance<LineItem>(),
+        lineItems = owned.models.filterIsInstance<LineItem>(),
         modelState = modelState,
         ...
     )
 }
 ```
 
-The `ownedModelSpecs` parameter defines how to load children when reading aggregates from the database. Each `OwnedModelSpec` loads children for a batch of parent aggregates.
+The `ownedModelSpecs` parameter defines how to load children when reading aggregates from the database. Each `OwnedModelSpec` loads children for a batch of parent aggregates. A read calls `fromRecord` twice for each record: first with an `Owned` that holds no models and empty entities, to learn the aggregate's id, then with what was loaded for it.
+
+An aggregate always loads what it owns: every read of the root loads its owned rows, and there is no root-only read. Give a root only what its invariants need, and read root-only data through a model of its own. A read by a condition selects the ids, then calls `list(ids)`.
+
+#### Owned entities
+An aggregate can own entities: rows with no id and no lifecycle of their own, such as the members of a group. An owned entity extends `OwnedEntity`, which names its owner and its key:
+
+```kotlin
+data class Member(
+    val groupId: Group.Id,
+    val userId: UUID,
+    val role: Role,
+) : OwnedEntity<Group.Id, Member.Key>() {
+
+    override fun ownerId() = groupId
+
+    override fun key() = Key(groupId, userId)
+
+    data class Key(val groupId: Group.Id, val userId: UUID) : EntityKey<Member>
+}
+```
+
+The aggregate holds one `OwnedEntities` per entity class and passes it to `Aggregate`. A mutator copies the holder like any other field, and raises an event, as for any other write to the root:
+
+```kotlin
+class Group(
+    id: Id,
+    val name: String,
+    val members: OwnedEntities<Member, Member.Key>,
+    modelState: ModelState<Id, Event>,
+) : Aggregate<Group.Id, Event>(id, modelState, listOf(), listOf(members)) {
+
+    context(_: Witness<Id>)
+    fun join(userId: UUID, role: Role) = Group(
+        id(), name, members + Member(id(), userId, role), raise(MemberJoined(id(), userId, role)),
+    )
+
+    context(_: Witness<Id>)
+    fun leave(userId: UUID) = Group(
+        id(), name, members - Member.Key(id(), userId), raise(MemberLeft(id(), userId)),
+    )
+}
+```
+
+`members[key]` and `key in members` read the holder, `members + member` adds a member or replaces the one held under its key, and `members - key` removes one. A new root starts from `OwnedEntities.none()`. A stored root holds what its repository loaded, and the holder keeps that as well: when the root is added or updated, eva writes what changed since, keyed by the entity's key. A removed key is deleted, a key whose entity changed is updated, a new key is inserted, and a key removed and held again is one update, or nothing when the entity is equal. Units of work stay as they are: `update(group) { join(userId, role) }` writes the root and the member in one transaction.
+
+`Aggregate` refuses, when it is built:
+- a new root that holds entities loaded for a stored one, and a stored root that holds a holder its repository did not load;
+- a stored root that raised no event and holds entities other than those it was loaded with. The mutator that changes the entities raises an event, so the root is written and its version is checked: two units of work that change one root's entities conflict with `StaleRecordException`, and the retry reads the root and its entities again. A guarded unit of work whose decision depends on the entities and that changes none of them can `touch` the root;
+- an entity whose `ownerId()` is not the root's id, and two holders of one entity class.
+
+The repository of an owned entity extends `JooqOwnedEntityRepository`. It finds a row by the key alone: its `entityCondition` is `keyCondition` over `key()`. So the key names exactly one row of the table, and includes the owner's id; a delete that removes more than one row fails, and its transaction rolls back. A delete that matches no row is accepted, as when a cascade from another owned table of the root removed the row first. The aggregate repository loads the entities through an `OwnedEntitySpec`, which names that repository and the column that holds the owner's id. `fromRecord` takes them from `owned.entities()`:
+
+```kotlin
+class MemberRepository(
+    queryExecutor: QueryExecutor,
+    dslContext: DSLContext,
+) : JooqOwnedEntityRepository<Member, Member.Key, MemberRecord>(queryExecutor, dslContext, MEMBER, Member::class) {
+
+    override fun toRecord(entity: Member) = MemberRecord(entity.groupId.id, entity.userId, entity.role.name)
+
+    override fun fromRecord(record: MemberRecord) =
+        Member(Group.Id(record.groupId), record.userId, Role.valueOf(record.role))
+
+    override fun keyCondition(key: Member.Key): Condition =
+        MEMBER.GROUP_ID.eq(key.groupId.id).and(MEMBER.USER_ID.eq(key.userId))
+}
+
+class GroupRepository(
+    queryExecutor: QueryExecutor,
+    dslContext: DSLContext,
+    memberRepository: MemberRepository,
+) : JooqAggregateRepository<UUID, Group.Id, Group, Event, GroupRecord>(
+    queryExecutor = queryExecutor,
+    dslContext = dslContext,
+    table = GROUP,
+    ownedEntitySpecs = listOf(OwnedEntitySpec(memberRepository, MEMBER.GROUP_ID)),
+) {
+    override fun toRecord(model: Group) = GroupRecord().apply { ... }
+
+    override fun fromRecord(record: GroupRecord, modelState: PersistentState<Group.Id, Event>, owned: Owned) =
+        Group(Group.Id(record.id), record.name, owned.entities(), modelState)
+}
+```
+
+Register the entity repository as any other: `EntityRepos(Member::class hasEntityRepo memberRepository)`. `EntityRepos` refuses an owned entity class registered with a repository that is not its `JooqOwnedEntityRepository`.
+
+What eva does for you:
+- **Loading.** One select per `OwnedEntitySpec` loads the entities of every root a `find` or `list` reads, after the root select and with the aggregate repository's executor, with no limit. A read fails when `fromRecord` does not pass the holder `owned.entities()` returned, when a loaded row belongs to a root the read did not ask for, and when two rows of one root share a key. A spec loads its rows on every read; nothing is cached.
+- **Writing.** The unit of work writes the owned entities; the aggregate repository's `add` and `update` write the root only. They return the root with its holders as the unit of work writes them, so a later write of that root writes no entity it did not change. A write fails when the aggregate holds entities of a class no `OwnedEntitySpec` loads, since no read of it would succeed. eva-test's `WritableModelRepository` refuses an aggregate whose entities carry changes. To seed a root with entities in a repository or functional spec, write it through a unit of work, or write the bare root with `WritableModelRepository` and its rows with `WritableEntityRepository.add`. The entity changes are written after the model changes, in the order the roots were registered: every delete, then every update, then every insert, then the entity changes the unit of work registered itself. A key or a unique value one root frees can then be taken by itself or another root in the same write.
+- **Refusals.** A change block refuses to `add`, `update` or `delete` an owned entity on its own, by instance or by key: change it through its aggregate. A unit of work that adds or updates an aggregate that owns entities needs `PersistOrder.Registration` or a `PersistOrder.Custom`; `PersistOrder.Unspecified` batches entity writes by class and kind and may run them in parallel, so it is refused, for the unit whose order writes the root. Under composition that is the order of the top unit; in a chain, each unit's own order over the roots it wrote.
+- **Composition and chains.** A composed child that extends the instance its parent changed adds to the parent's change. A child that changes the entities of that instance without raising an event fails with "changed the entities it owns on top of the existing change without raising an event". A child that reads the root again fails as for any other model. In a chain, a guarded root one unit changed is locked for the later units.
+
+In a unit spec, build a stored aggregate with entities from `loadedOwnedEntities(...)` in the eva-domain test fixtures: it gives the holder a repository would load.
+
+What eva cannot do for you:
+- **An owned table holds one entity class.** A second class on it, or a direct call on its repository, bypasses the root.
+- **Read an aggregate you are going to change inside the unit of work**, in the params lambda or in `tryPerform`, which read from the primary. A `ModelParam` built with `modelParam(model, queries)` from a read outside the unit of work holds that read on the first attempt, and a root read from a replica pool outside a unit of work can pair with older owned rows. Read it inside, or pass `idModelParam(id, queries)`.
+- **An owned row's own constraint.** Entity inserts are not mapped to a model exception, so a unique or foreign key violation on an owned row surfaces as the driver's exception and is not retried.
 
 ### Entity
 While Models are the primary building blocks for your domain, sometimes you need simpler data structures that don't require full lifecycle management. Entities serve this purpose.
@@ -414,7 +512,7 @@ Eva provides two fundamental building blocks for your domain: **Models** and **E
 
 #### Use Aggregate when:
 - The object is an **aggregate root** in DDD terms
-- It **owns child models** that should be persisted alongside it (e.g., Invoice with LineItems)
+- It **owns child models or entities** that should be persisted alongside it (e.g., Invoice with LineItems, a group with its members)
 - Children are loaded together with the parent and don't exist independently
 
 #### Use Entity when:
@@ -423,6 +521,7 @@ Eva provides two fundamental building blocks for your domain: **Models** and **E
 - The object represents **supplementary data** like tags, labels, allocations, or mappings
 - No domain events need to be emitted for changes
 - The object is essentially a **value object that needs persistence**
+- When a root's invariant spans such rows, let the root own them as an `OwnedEntity` (see [Owned entities](#owned-entities)): the root's version and events then cover them
 
 #### Key Differences
 
@@ -431,7 +530,7 @@ Eva provides two fundamental building blocks for your domain: **Models** and **E
 | Identity | Explicit ID field (`ModelId`) | Explicit ID field (`ModelId`) | Implicit, defined by content |
 | Versioning | Yes (optimistic locking) | Yes (optimistic locking) | No |
 | Events | Emits `ModelEvent` on state changes | Emits `ModelEvent` on state changes | No events |
-| Owned children | No | Yes, via `ownedModels` | No |
+| Owned children | No | Yes: models via `ownedModels`, entities via `OwnedEntities` | No |
 | Operations | `add`, `update`, `notChanged` | `add`, `update`, `notChanged` | `add`, `update`, `delete` |
 | Typical use | Core domain objects | Aggregate roots with children | Tags, labels, mappings |
 
@@ -835,6 +934,14 @@ The witness itself is opt-in, but these changes reach every consumer:
 - **An `EventRepository` can get several rows in one transaction.** A chain (`UnitOfWorkExecutor.compose`) writes one `uow_events` row per unit, in its one transaction: `add` is called once per row, in run order, and an `EventPublisher` gets one `publish` per row after the commit. An implementation that expects one `add` per transaction must take several.
 - **New in chains, nothing breaks.** `Composed.execute(ChainFailed)` tells a listener which units the failing attempt ran before it rethrows, and `Composing.allOrNothing()` starts a chain whose failures no unit's `onFailure` answers. `execute()` and `compose(...)` behave as before.
 - **The params lambda of `execute` runs under the primary connection flag**, as `tryPerform` already did. The lambda cannot suspend, so it cannot read, and nothing it does changes.
+
+#### Upgrading to 0.49: breaking changes
+
+- **`Aggregate` takes four arguments.** `Aggregate(id, modelState, ownedModels, ownedEntities)`, neither list defaulted, so an aggregate that passed two or three arguments fails to compile. Pass `listOf()` for what it does not own: `Aggregate(id, modelState, lineItems, listOf())`.
+- **`JooqAggregateRepository.fromRecord` takes an `Owned`.** Its third parameter is `owned: Owned`; read the owned models from `owned.models`. `Owned` has an internal constructor, so a repository can no longer build an aggregate from an owned list it made up: a root-only read by a condition selects the ids, then calls `list(ids)`. A read calls `fromRecord` first with an `Owned` that holds no models and empty entities, so `fromRecord` must accept that.
+- **Owned entities (new).** `OwnedEntity`, `OwnedEntities`, `JooqOwnedEntityRepository`, `OwnedEntitySpec` and `Owned`; see [Owned entities](#owned-entities). An owned entity's repository must extend `JooqOwnedEntityRepository`: `EntityRepos` refuses any other, so a test double for an owned class extends or mocks `JooqOwnedEntityRepository`.
+- **A unit that adds or updates an aggregate that owns entities needs `PersistOrder.Registration` or a `PersistOrder.Custom`.** In `PersistOrder.Unspecified` it fails with `IllegalStateException` before anything is written, even when it changes no entity. Nothing changes for an aggregate that holds no `OwnedEntities`.
+- **Messages.** Updating an aggregate twice in one change set with the same events and other owned entities fails with "changed the entities it owns on top of the existing change without raising an event", where it said "No-op update".
 
 #### Returning persisted models with `roundtrip { }`
 
@@ -1422,10 +1529,13 @@ val configuration = UnitOfWork.Configuration(
   anonymous object or a capturing lambda, equals only itself.
 - `PersistOrder.Unspecified` promises no order: models are written in batches per model class, updates before
   inserts, entities in batches per class and kind, and the batches run in parallel where the transaction manager
-  pipelines.
+  pipelines. A unit of work that adds or updates an aggregate that owns entities is refused in this order.
 
 In every order the model events are stored and published in registration order. In `Registration` and `Custom`
-order the entity changes are written after the model changes, as registered. `verifyInOrder` checks the model
+order the entity changes are written after the model changes: first the owned entities of the aggregates the unit
+adds or updates, every delete, then every update, then every insert, and then the entity changes the unit registered,
+as registered. A unit that adds or updates an aggregate that owns entities needs `PersistOrder.Registration` or a
+`PersistOrder.Custom`. `verifyInOrder` checks the model
 changes in the order they are written (as registered for `Unspecified`). The order is the one the changes carry:
 that of the unit of work whose `changes { }` built them, so a unit that returns changes another unit built writes
 in that unit's order. A composed child's custom order carries up to its parent (see

@@ -5,6 +5,7 @@ package com.razz.eva.test.schema;
 
 
 import com.razz.eva.test.schema.tables.Bubalehs;
+import com.razz.eva.test.schema.tables.DeptBadges;
 import com.razz.eva.test.schema.tables.Departments;
 import com.razz.eva.test.schema.tables.Employees;
 import com.razz.eva.test.schema.tables.RationAllocation;
@@ -57,4 +58,9 @@ public class Tables {
      * The table <code>tag</code>.
      */
     public static final Tag TAG = Tag.TAG;
+
+    /**
+     * The table <code>dept_badges</code>.
+     */
+    public static final DeptBadges DEPT_BADGES = DeptBadges.DEPT_BADGES;
 }

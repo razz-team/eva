@@ -18,8 +18,9 @@ class DeptAggregateRepositorySpec : RepositorySpec(TestEvaRepositoryHelper, {
 
     Given("Aggregate repository is defined") {
         val employeeRepo = EmployeeRepository(executor, dslContext)
+        val badgeRepo = DeptBadgeRepository(executor, dslContext)
         val aggRepo = DeptAggregateRepository(
-            executor, dslContext, employeeRepo,
+            executor, dslContext, employeeRepo, badgeRepo,
         )
 
         And("New aggregate without children") {

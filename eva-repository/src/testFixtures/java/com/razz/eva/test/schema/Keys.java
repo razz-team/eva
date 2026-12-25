@@ -42,6 +42,8 @@ public class Keys {
     public static final UniqueKey<ShakshoukasRecord> SHAKSHOUKAS_PKEY = Internal.createUniqueKey(Shakshoukas.SHAKSHOUKAS, DSL.name("shakshoukas_pkey"), new TableField[] { Shakshoukas.SHAKSHOUKAS.ID }, true);
     public static final UniqueKey<RationAllocationRecord> RATION_ALLOCATION_PKEY = Internal.createUniqueKey(RationAllocation.RATION_ALLOCATION, DSL.name("ration_allocation_pkey"), new TableField[] { RationAllocation.RATION_ALLOCATION.EMPLOYEE_ID, RationAllocation.RATION_ALLOCATION.RATION, RationAllocation.RATION_ALLOCATION.EFFECTIVE_DATE }, true);
     public static final UniqueKey<TagRecord> TAG_PKEY = Internal.createUniqueKey(Tag.TAG, DSL.name("tag_pkey"), new TableField[] { Tag.TAG.SUBJECT_ID, Tag.TAG.NAME }, true);
+    public static final UniqueKey<DeptBadgesRecord> DEPT_BADGES_PKEY = Internal.createUniqueKey(DeptBadges.DEPT_BADGES, DSL.name("dept_badges_pkey"), new TableField[] { DeptBadges.DEPT_BADGES.DEPARTMENT_ID, DeptBadges.DEPT_BADGES.NAME }, true);
+    public static final UniqueKey<DeptBadgesRecord> DEPT_BADGES_DEPARTMENT_ID_LEVEL_KEY = Internal.createUniqueKey(DeptBadges.DEPT_BADGES, DSL.name("dept_badges_department_id_level_key"), new TableField[] { DeptBadges.DEPT_BADGES.DEPARTMENT_ID, DeptBadges.DEPT_BADGES.LEVEL }, true);
 
     // -------------------------------------------------------------------------
     // FOREIGN KEY definitions

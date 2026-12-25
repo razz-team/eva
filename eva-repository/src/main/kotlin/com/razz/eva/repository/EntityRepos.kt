@@ -3,6 +3,7 @@ package com.razz.eva.repository
 import com.razz.eva.domain.CreatableEntity
 import com.razz.eva.domain.DeletableEntity
 import com.razz.eva.domain.EntityKey
+import com.razz.eva.domain.OwnedEntity
 import com.razz.eva.domain.UpdatableEntity
 import kotlin.reflect.KClass
 
@@ -22,6 +23,24 @@ class EntityRepos(
 
     private val classToRepo = repos
         .flatMap { it.withSealedSubclasses() }.associate { it.toPair() }
+
+    // An owned entity is written by key, so its class needs a repository whose writes go by key.
+    init {
+        for ((entityClass, repository) in classToRepo) {
+            val owned = OwnedEntity::class.java.isAssignableFrom(entityClass.java)
+            check(!owned || repository is JooqOwnedEntityRepository<*, *, *>) {
+                "${entityClass.simpleName} is owned by an aggregate, and is registered with a repository that is " +
+                    "not a JooqOwnedEntityRepository: register a JooqOwnedEntityRepository for it"
+            }
+        }
+        for (repository in classToRepo.values.filterIsInstance<JooqOwnedEntityRepository<*, *, *>>()) {
+            check(classToRepo[repository.entityClass] === repository) {
+                val entityName = repository.entityClass.simpleName
+                "A JooqOwnedEntityRepository of $entityName is registered, and $entityName is not registered with " +
+                    "it: register $entityName::class hasEntityRepo with its repository"
+            }
+        }
+    }
 
     fun <E : CreatableEntity> repoFor(entity: E): EntityRepository<E> {
         val repo = classToRepo[entity::class] ?: throw EntityRepositoryNotFoundException(entity)
