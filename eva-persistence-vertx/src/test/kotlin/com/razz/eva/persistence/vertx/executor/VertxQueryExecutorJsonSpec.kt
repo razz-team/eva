@@ -28,6 +28,7 @@ import org.jooq.SQLDialect.POSTGRES
 import org.jooq.impl.DSL
 import org.jooq.impl.SQLDataType
 import org.jooq.impl.TableImpl
+import java.math.BigDecimal
 import java.util.UUID
 import java.util.function.Function
 
@@ -95,6 +96,23 @@ class VertxQueryExecutorJsonSpec : ShouldSpec({
         jsonValue.getString("key") shouldBe "value"
     }
 
+    should("pass the decimals of a JSONB param with every digit, and its other numbers as they were") {
+        resetMocks()
+        val insert = dslContext.insertQuery(jsonTable).apply {
+            addValue(jsonTable.DATA, JSONB.jsonb("""{"a":[12345678901234567.89,10.50],"b":1.5E-30,"c":7}"""))
+        }
+
+        withContext(Dispatchers.IO + VertxConnectionElement(connection)) {
+            executor.executeStore(dslContext, insert, jsonTable)
+        }
+
+        val param = paramsSlot.captured.getValue(0)
+        param.shouldBeInstanceOf<JsonObject>()
+        param.getJsonArray("a").list shouldBe listOf(BigDecimal("12345678901234567.89"), BigDecimal("10.50"))
+        param.getValue("b") shouldBe BigDecimal("1.5E-30")
+        param.getValue("c") shouldBe 7
+    }
+
     should("use JSON_NULL for JSONB null literal") {
         resetMocks()
         val insert = dslContext.insertQuery(jsonTable).apply {
@@ -111,11 +129,13 @@ class VertxQueryExecutorJsonSpec : ShouldSpec({
         values[2] shouldBe Tuple.JSON_NULL
     }
 
-    should("not rewrite SELECT for table with JSON fields") {
-        executor.executeSelect(dslContext, dslContext.selectFrom(jsonTable), jsonTable)
+    should("read JSON columns as text around a SELECT it leaves as it is") {
+        resetMocks()
+        val select = dslContext.selectFrom(jsonTable)
+        executor.executeSelect(dslContext, select, jsonTable)
 
-        sqlSlot.captured shouldBe
-            """select "json_test"."id", "json_test"."name", "json_test"."data" from "json_test""""
+        sqlSlot.captured shouldBe """WITH "result" ("c0", "c1", "c2") AS (${dslContext.renderNamedParams(select)}) """ +
+            """SELECT "c0", "c1", CAST("c2" AS text) FROM "result""""
     }
 
     should("not rewrite SELECT for table without JSON fields") {
