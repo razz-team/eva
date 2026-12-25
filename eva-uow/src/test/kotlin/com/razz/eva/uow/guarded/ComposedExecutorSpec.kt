@@ -1341,8 +1341,7 @@ class ComposedExecutorSpec : FunSpec({
         fun ordered(order: PersistOrder) = Configuration(persistOrder = order)
 
         test("one custom order is kept; two different ones are refused before the write") {
-            val x = employee(department = home.id())
-            val y = employee(department = home.id())
+            val (lower, higher) = List(2) { employee(department = home.id()) }.sortedBy { it.id().stringValue() }
             val byId = PersistOrder.Custom { a, b -> a.id().stringValue().compareTo(b.id().stringValue()) }
             val reversed = PersistOrder.Custom { a, b -> b.id().stringValue().compareTo(a.id().stringValue()) }
             val written = mutableListOf<EmployeeId>()
@@ -1350,10 +1349,10 @@ class ComposedExecutorSpec : FunSpec({
                 secondArg<Employee>().also { written += it.id() }
             }
             uowx.compose(TestPrincipal, null)
-                .then(moves("First", ordered(byId))) { proving(x) }
-                .then(moves("Second", ordered(PersistOrder.Registration))) { proving(y) }
+                .then(moves("First", ordered(byId))) { proving(higher) }
+                .then(moves("Second", ordered(PersistOrder.Registration))) { proving(lower) }
                 .execute()
-            written shouldBe listOf(x.id(), y.id()).sortedBy { it.stringValue() }
+            written shouldBe listOf(lower.id(), higher.id())
             clearMocks(employees)
             events.clear()
             shouldThrow<IllegalStateException> {

@@ -19,7 +19,7 @@ import com.razz.eva.repository.RepositoryWrite.UPDATE_MODEL
 import com.razz.eva.repository.TransactionalContext
 import kotlin.reflect.KClass
 
-/** One write of a flush. [sentAtOnce]: the write behind it can be sent before this one is answered. */
+/** One write of a flush. [sentAtOnce]: the driver has all of it before it first waits for an answer. */
 internal class FlushWrite(
     val sentAtOnce: Boolean,
     private val write: suspend (TransactionalContext) -> List<Model<*, *>>,
@@ -31,7 +31,6 @@ internal class FlushWrite(
 internal class PersistingAccumulator(
     private val modelRepos: ModelRepos,
     private val entityRepos: EntityRepos,
-    private val pipelining: Boolean,
 ) : ModelPersisting, EntityPersisting {
 
     private val accumulated = mutableListOf<FlushWrite>()
@@ -90,6 +89,6 @@ internal class PersistingAccumulator(
         repo: Any,
         write: suspend (TransactionalContext) -> List<Model<*, *>>,
     ) {
-        accumulated += FlushWrite(pipelining && kind.sentAtOnceBy(repo), write)
+        accumulated += FlushWrite(kind.sentAtOnceBy(repo), write)
     }
 }

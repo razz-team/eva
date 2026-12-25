@@ -127,11 +127,10 @@ class Persisting(
         connectionMode: ConnectionMode,
         block: (PersistingAccumulator, Instant) -> List<UowEvent>,
     ): Pair<List<UowEvent>, List<Model<*, *>>> {
-        val pipelining = transactionManager.supportsPipelining()
-        val persisting = PersistingAccumulator(modelRepos, entityRepos, pipelining)
+        val persisting = PersistingAccumulator(modelRepos, entityRepos)
         val uowEvents = block(persisting, now)
         val rows = uowEvents.map { uowEvent ->
-            FlushWrite(pipelining && eventRepository.sendsAtOnce()) {
+            FlushWrite(eventRepository.sendsAtOnce()) {
                 eventRepository.add(uowEvent)
                 listOf()
             }
@@ -145,10 +144,11 @@ class Persisting(
     // Neighbours that are sent at once go together. Any other write runs alone: after every write before it has
     // succeeded, and before any behind it starts.
     private suspend fun flush(writes: List<FlushWrite>, context: TransactionalContext): List<Model<*, *>> {
+        val pipelining = transactionManager.supportsPipelining()
         val flushed = mutableListOf<Model<*, *>>()
         val together = mutableListOf<FlushWrite>()
         for (write in writes) {
-            if (write.sentAtOnce) {
+            if (pipelining && write.sentAtOnce) {
                 together += write
             } else {
                 flushed += sendTogether(together, context)

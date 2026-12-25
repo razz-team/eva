@@ -306,6 +306,13 @@ class PipelinedWritesSpec : FunSpec({
             }
         }
 
+        test("is not what the unit of work is told when an update breaks a unique index") {
+            val taken = UpdateModel(home.rename(away.name))
+            val behind = moved(storedEmployees(1, home).single(), away)
+            shouldThrow<UniqueModelRecordViolationException> { module.persisting().write(listOf(taken, behind)) }
+                .constraintName shouldBe "departments_name_key"
+        }
+
         test("is what the unit of work is told when a write behind it fails before it is sent") {
             val lost = moved(stale(), away)
             val clean = UpdateModel(storedEmployees(1, home).single())
