@@ -42,7 +42,10 @@ data class DatabaseContainer(
     }
 
     companion object {
-        private const val MEMORY_IN_BYTES = 2L * 1024 * 1024 * 1024
+        private const val DEFAULT_MEMORY_IN_MIB = 2048L
+
+        // The data directory is a tmpfs, so the databases the specs leave behind count towards this limit
+        private val memoryInMib = System.getenv("EVA_TEST_POSTGRES_MEMORY_MIB")?.toLong() ?: DEFAULT_MEMORY_IN_MIB
 
         // 5 cpu = 2 for db; 1 cpu = 1 for db; 16 cpu = 4 for db
         private val cpuCount = ceil(getRuntime().availableProcessors() / 4.0).toLong()
@@ -75,7 +78,7 @@ data class DatabaseContainer(
             .withReuse(true)
             .withCreateContainerCmdModifier { cmd ->
                 cmd.hostConfig
-                    ?.withMemory(MEMORY_IN_BYTES)
+                    ?.withMemory(memoryInMib * 1024 * 1024)
                     ?.withCpuCount(cpuCount)
             }.apply { start() }
 
