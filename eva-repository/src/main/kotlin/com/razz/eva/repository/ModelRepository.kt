@@ -29,7 +29,8 @@ interface ModelRepository<MID : ModelId<out Comparable<*>>, M : Model<MID, *>> {
      */
     suspend fun <ME : M> update(context: TransactionalContext, model: ME): ME
 
-    suspend fun <ME : M> update(context: TransactionalContext, models: List<ME>): List<ME>
+    suspend fun <ME : M> update(context: TransactionalContext, models: List<ME>): List<ME> =
+        models.map { update(context, it) }
 
     /**
      * Moves the stored version of [model] on by one and writes nothing else, so the write fails with a stale record

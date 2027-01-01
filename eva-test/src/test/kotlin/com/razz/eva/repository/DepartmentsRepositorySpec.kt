@@ -113,19 +113,6 @@ class DepartmentsRepositorySpec : RepositorySpec(TestEvaRepositoryHelper, {
                 }
             }
 
-            When("Principal updates empty list of departments") {
-                val attempt = suspend {
-                    inTransaction { context ->
-                        repo.update(context, listOf())
-                    }
-                }
-
-                Then("Exception is thrown") {
-                    val ex = shouldThrow<IllegalArgumentException> { attempt() }
-                    ex.message shouldBe "No models provided for update"
-                }
-            }
-
             When("Principal updates departments") {
                 inTransaction { context ->
                     repo.update(

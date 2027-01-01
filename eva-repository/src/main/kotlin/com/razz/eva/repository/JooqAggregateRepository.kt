@@ -67,16 +67,6 @@ abstract class JooqAggregateRepository<ID, MID, A, AE, R>(
         return fromRecord(record, persistentState(record), model.ownedModels()) as ME
     }
 
-    override suspend fun <ME : A> update(context: TransactionalContext, models: List<ME>): List<ME> {
-        val records = updateRecords(context, models)
-        val modelByDbId = models.associateBy { dbId(it.id()) }
-        return records.map { record ->
-            val model = modelByDbId.getValue(record.get(tableId)!!)
-            @Suppress("UNCHECKED_CAST")
-            fromRecord(record, persistentState(record), model.ownedModels()) as ME
-        }
-    }
-
     // Owned rows are not touched.
     override suspend fun <ME : A> touch(context: TransactionalContext, model: ME): ME {
         val record = touchRecord(context, model)

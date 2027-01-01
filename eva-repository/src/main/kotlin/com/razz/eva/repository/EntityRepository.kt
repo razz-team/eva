@@ -25,7 +25,7 @@ interface UpdatableEntityRepository<E : UpdatableEntity> : EntityRepository<E> {
 
     suspend fun update(context: TransactionalContext, entity: E): E
 
-    suspend fun update(context: TransactionalContext, entities: List<E>): List<E>
+    suspend fun update(context: TransactionalContext, entities: List<E>): List<E> = entities.map { update(context, it) }
 }
 
 /**
@@ -35,5 +35,5 @@ interface DeletableEntityRepository<E : DeletableEntity> : UpdatableEntityReposi
 
     suspend fun delete(context: TransactionalContext, entity: E): Boolean
 
-    suspend fun delete(context: TransactionalContext, entities: List<E>): Int
+    suspend fun delete(context: TransactionalContext, entities: List<E>): Int = entities.count { delete(context, it) }
 }

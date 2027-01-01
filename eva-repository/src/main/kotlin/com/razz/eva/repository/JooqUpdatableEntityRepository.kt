@@ -40,10 +40,4 @@ abstract class JooqUpdatableEntityRepository<E : UpdatableEntity, R : BaseEntity
             )
         }
     }
-
-    override suspend fun update(context: TransactionalContext, entities: List<E>): List<E> {
-        if (entities.isEmpty()) throw IllegalArgumentException("No entities provided for update")
-        if (entities.size == 1) return listOf(update(context, entities.first()))
-        return entities.map { update(context, it) }
-    }
 }

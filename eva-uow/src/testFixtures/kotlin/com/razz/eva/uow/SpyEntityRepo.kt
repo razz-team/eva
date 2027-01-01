@@ -3,18 +3,15 @@ package com.razz.eva.uow
 import com.razz.eva.domain.CreatableEntity
 import com.razz.eva.domain.DeletableEntity
 import com.razz.eva.domain.EntityKey
-import com.razz.eva.domain.UpdatableEntity
 import com.razz.eva.repository.DeletableEntityRepository
 import com.razz.eva.repository.EntityRepository
 import com.razz.eva.repository.KeyDeletable
 import com.razz.eva.repository.TransactionalContext
-import com.razz.eva.repository.UpdatableEntityRepository
 import com.razz.eva.uow.ExecutionStep.EntityAdded
 import com.razz.eva.uow.ExecutionStep.EntityDeleted
 import com.razz.eva.uow.ExecutionStep.EntityDeletedByKey
 import com.razz.eva.uow.ExecutionStep.EntityUpdated
 
-@Suppress("INAPPLICABLE_JVM_NAME")
 class SpyKeyDeletableEntityRepo<E : DeletableEntity, K : EntityKey<E>>(
     private val history: MutableList<ExecutionStep>,
 ) : DeletableEntityRepository<E>, KeyDeletable<E, K> {
@@ -32,25 +29,15 @@ class SpyKeyDeletableEntityRepo<E : DeletableEntity, K : EntityKey<E>>(
         return entity
     }
 
-    override suspend fun update(context: TransactionalContext, entities: List<E>): List<E> =
-        entities.map { update(context, it) }
-
     override suspend fun delete(context: TransactionalContext, entity: E): Boolean {
         history.add(EntityDeleted(context, entity))
         return true
     }
 
-    override suspend fun delete(context: TransactionalContext, entities: List<E>): Int =
-        entities.count { delete(context, it) }
-
     override suspend fun delete(context: TransactionalContext, key: K): Boolean {
         history.add(EntityDeletedByKey(context, key))
         return true
     }
-
-    @JvmName("deleteByKeys")
-    override suspend fun delete(context: TransactionalContext, keys: List<K>): Int =
-        keys.count { delete(context, it) }
 }
 
 class SpyCreatableEntityRepo(

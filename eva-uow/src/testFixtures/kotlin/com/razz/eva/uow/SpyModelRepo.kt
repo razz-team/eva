@@ -41,11 +41,6 @@ class SpyModelRepo(
         return model
     }
 
-    override suspend fun <ME : Model<ModelId<Comparable<Any>>, *>> update(
-        context: TransactionalContext,
-        models: List<ME>
-    ): List<ME> = models.map { update(context, it) }
-
     override suspend fun <ME : Model<ModelId<Comparable<Any>>, *>> touch(
         context: TransactionalContext,
         model: ME
