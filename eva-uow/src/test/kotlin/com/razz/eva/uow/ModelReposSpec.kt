@@ -2,6 +2,7 @@ package com.razz.eva.uow
 
 import com.razz.eva.domain.Department
 import com.razz.eva.domain.Department.OwnedDepartment
+import com.razz.eva.domain.DepartmentEvent
 import com.razz.eva.domain.DepartmentEvent.OwnedDepartmentCreated
 import com.razz.eva.domain.DepartmentId.Companion.randomDepartmentId
 import com.razz.eva.domain.EggsCount
@@ -121,6 +122,18 @@ class ModelReposSpec : BehaviorSpec({
                     }
                 }
             }
+        }
+    }
+
+    Given("ModelRepos of a sealed model, of one with a generic parent and of one that is generic itself") {
+        val modelRepos = ModelRepos(
+            Department::class hasRepo DepartmentRepository(mockk(), mockk()),
+            Coupon::class hasRepo mockk(),
+            GenericCoupon::class hasRepo mockk(),
+        )
+
+        Then("Each model leads to the type of its events") {
+            modelRepos.eventTypes() shouldBe setOf(DepartmentEvent::class, CouponEvent::class)
         }
     }
 })

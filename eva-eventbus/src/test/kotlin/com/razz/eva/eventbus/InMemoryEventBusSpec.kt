@@ -4,10 +4,15 @@ import com.razz.eva.IdempotencyKey
 import com.razz.eva.domain.ModelEvent
 import com.razz.eva.domain.ModelId
 import com.razz.eva.domain.ModelWithPrincipalEvent
+import com.razz.eva.domain.Pin
 import com.razz.eva.domain.Principal
+import com.razz.eva.domain.VersionedEvent
+import com.razz.eva.domain.Wire
 import com.razz.eva.events.EventConsumer
+import com.razz.eva.events.EventFormat
 import com.razz.eva.events.IntegrationModelEvent
 import com.razz.eva.events.UowEvent
+import com.razz.eva.serialization.json.JsonFormat
 import io.kotest.assertions.throwables.shouldThrow
 import io.kotest.core.spec.style.FunSpec
 import io.kotest.matchers.shouldBe
@@ -16,6 +21,8 @@ import kotlin.time.toDuration
 import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.withTimeout
+import kotlinx.serialization.Contextual
+import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
@@ -112,7 +119,33 @@ class InMemoryEventBusSpec : FunSpec({
         validateResult(chan1)
         validateResult(chan2)
     }
+
+    test("A consumer reads a versioned event as its class") {
+        val rung = BellRung(BellId(UUID.randomUUID()), times = 3)
+        val (chan, consumer) = consumer(rung) { event ->
+            event.read<BellRung>(bellFormat) shouldBe rung
+        }
+        val bus = InMemoryEventBus(
+            consumers = listOf(consumer),
+            context = Executor(Runnable::run).asCoroutineDispatcher(),
+        ).apply {
+            start()
+        }
+        bus.publish(uowEvent(rung))
+        validateResult(chan)
+    }
 })
+
+private val bellFormat = EventFormat(JsonFormat.json.serializersModule)
+
+@JvmInline
+@Serializable
+private value class BellId(override val id: @Contextual UUID) : ModelId<UUID>
+
+@Wire("Bell", Pin("0772dec6"))
+private data class BellRung(override val modelId: BellId, val times: Int = 1) : VersionedEvent<BellId> {
+    override val modelName: String get() = "Bell"
+}
 
 private fun matchConsumed(
     event: IntegrationModelEvent,
@@ -173,6 +206,7 @@ private fun uowEvent(vararg modelEvents: ModelEvent<*> = arrayOf(TestModelEvent0
         put("id", "some-id")
     }.toString(),
     occurredAt = Instant.now(),
+    eventFormat = bellFormat,
 )
 
 private suspend fun validateResult(chan: Channel<Result>) {

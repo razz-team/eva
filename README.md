@@ -836,6 +836,14 @@ The witness itself is opt-in, but these changes reach every consumer:
 - **New in chains, nothing breaks.** `Composed.execute(ChainFailed)` tells a listener which units the failing attempt ran before it rethrows, and `Composing.allOrNothing()` starts a chain whose failures no unit's `onFailure` answers. `execute()` and `compose(...)` behave as before.
 - **The params lambda of `execute` runs under the primary connection flag**, as `tryPerform` already did. The lambda cannot suspend, so it cannot read, and nothing it does changes.
 
+#### Upgrading to 0.49: breaking changes
+
+- **A new column, `model_events.event_version`.** Run `V003__event_version.sql` before the new code: a service that calls `JooqEventRepository.warmup()` does not start without the column. The migration only changes the catalogue, but it takes a short exclusive lock on every partition, and no event can be inserted while it waits for one. After 5 seconds it gives up and fails: run it once more. A reader that runs `SELECT *` as a prepared statement, such as the JDBC source of Kafka Connect, fails once with `cached plan must not change result type` and then sees the column. A partition that was detached or archived before the migration needs the column before it can be attached again.
+- **A custom publisher takes the JSON from `uowEvent.integrationEvents`.** That is what the outbox and the in-memory event bus publish. `integrationEvent()` still works for an event that is not versioned, and throws for one that is.
+- **`Persisting`, `UowEvent` and `IntegrationModelEvent` have one more constructor parameter**, with a default. Code compiled against 0.48 fails with `NoSuchMethodError`, so recompile it.
+- **`Persisting` looks at the event types of its models when it is built**, also if none of the events is versioned. For a service with 400 model classes that takes about 0.3 s.
+- **New: [versioned events](#versioned-events).** Nothing changes for an event that does not opt in.
+
 #### Returning persisted models with `roundtrip { }`
 
 When a UoW result is a single model or a collection of models, it is roundtripped through the database for you, so callers receive the flushed (version-bumped) instances. A data class that wraps several models is not roundtripped automatically. Use `roundtrip { p -> ... }` to build such a result: the lookup `p` resolves each model to its persisted instance by id.
@@ -1262,6 +1270,101 @@ val persisting: Persisting = Persisting(
 )
 ```
 Events are passed to the publisher outside the scope of the transaction once models are persisted. If persisting of models fails, no events are passed to the publisher. Publisher failure does not affect model persisting. Eva provides a simple in-memory [eventbus](eva-eventbus/src/main/kotlin/com/razz/eva/eventbus/InMemoryEventBus.kt) implementation for your convenience. This eventbus implements the `Publisher` interface and accepts multiple `EventConsumer`s to which it distributes published events. This implementation provides FIFO guarantees for published events and does not provide any guarantees regarding distribution resilience. We strongly suggest following the `transactional outbox` approach if at-least-once event delivery is a requirement.
+
+A publisher gets the events as they go into the outbox, with their JSON and their version, from `uowEvent.integrationEvents`.
+
+#### Versioned events
+An event that writes `integrationEvent()` by hand is read by hand too: each consumer picks fields out of the JSON. A versioned event is written and read by Eva, and its version says whether a consumer that was built earlier or later can read it.
+
+Annotate the event with `@Wire` and the name of its model, implement `VersionedEvent`, and delete `integrationEvent()`, which no longer compiles:
+```kotlin
+@Wire("Wallet", Pin("161a65c2"), Pin("ef7747ef", WIDENING))
+data class Deposit(
+    override val modelId: Wallet.Id,
+    val walletAmount: ULong,
+    val depositAmount: ULong,
+) : WalletEvent(), VersionedEvent<Wallet.Id>
+```
+A service has one `EventFormat`. `Persisting` writes with it and the consumers read with it:
+```kotlin
+val events = EventFormat(JsonFormat.json.serializersModule)
+val persisting = Persisting(..., eventFormat = events)
+```
+The settings of the JSON are Eva's, and the service brings the serializers for its `@Contextual` types, usually the module of its own `Json`.
+
+The consumer reads the event as its class, and takes the names it listens to from the class as well:
+```kotlin
+class DepositConsumer(private val events: EventFormat) : EventConsumer {
+
+    override val modelName = events.modelName<Deposit>()
+    override val eventNames = setOf(events.eventName<Deposit>())
+
+    override suspend fun consume(event: IntegrationModelEvent) {
+        val deposit = event.read<Deposit>(events) ?: return
+        ...
+    }
+}
+```
+`read` answers `null` for another event. An event it cannot read is an `UnreadableEventException`, whose message says which side to fix. Do not skip that one: it was meant for this consumer. Neither its message nor its cause holds data of the event, so look the event up by the id in the message.
+
+**Pins.** A pin is a fingerprint of the event's JSON, and the number of pins is the event's version. You never compute one. When `Persisting` is built it checks the events of all models in its `ModelRepos`. If an event has no pin, or its JSON changed, the service does not start, and the message has the lines to paste. An event whose parent is not sealed is checked when it is first raised. Any spec that builds the service's `Persisting` fails the same way, and `events.check(listOf(WalletEvent::class))` does it for one model. Once an event is deployed, only append to its pins. Which line you append says what the change means:
+
+| Mark | Meaning | Deploy first |
+|---|---|---|
+| none | Only fields with a default were added. Older and newer consumers read each other's events | any order |
+| `WIDENING` | Older consumers cannot read the event, and it still reads all that is older. A field was removed, or an enum value or a sealed case was added | the consumers |
+| `BREAKING` | Neither side reads the other. A type or a meaning changed, or a field without a default was added | the consumers, with a fallback for older events: see below |
+
+A removed field is `WIDENING` even if it had a default. So is a renamed one if `@JsonNames` keeps its old name, and without that it is `BREAKING`. To rename only the property in Kotlin, keep its name in the JSON with `@SerialName`: the pin stays the same. A pin covers the pins before it, so an old pin that was edited or removed fails the check as well.
+
+**Making a breaking change.** A consumer that is not deployed again can only read the old JSON. So either the producer goes on publishing it, or all consumers learn the new one first. Take the first of three ways that fits.
+
+*Both shapes fit in one class.* Put the new field beside the old one and fill both. That is compatible, so only the producer is deployed:
+```kotlin
+@Wire("Wallet", Pin("161a65c2"), Pin("ef7747ef", WIDENING), Pin("490b552e"))
+data class Deposit(
+    override val modelId: Wallet.Id,
+    val walletAmount: ULong,
+    val depositAmount: ULong,
+    val money: Money? = null,
+) : WalletEvent(), VersionedEvent<Wallet.Id> {
+
+    val paid: Money get() = money ?: Money(depositAmount.toLong() * 100, "EUR")
+}
+```
+A getter is not published, so it can hold the fallback for older events. Each consumer moves to `paid` when it is deployed the next time. When all have, and no event from before the new field can come back, remove the old field and the default of the new one with a `WIDENING` pin.
+
+*All consumers can be deployed first.* Keep the event's name, append a `BREAKING` pin, and keep the old class for reading, with the pins it had. It stays outside `WalletEvent`, because two events of a model cannot have one name. Write the fallback once, next to the event:
+```kotlin
+@Wire("Wallet", Pin("161a65c2"), Pin("ef7747ef", WIDENING), Pin("5d27ff7c", BREAKING))
+data class Deposit(override val modelId: Wallet.Id, val money: Money) : WalletEvent(), VersionedEvent<Wallet.Id>
+
+object BeforeMoney {
+    @Wire("Wallet", Pin("161a65c2"), Pin("ef7747ef", WIDENING))
+    data class Deposit(
+        override val modelId: Wallet.Id,
+        val walletAmount: ULong,
+        val depositAmount: ULong,
+    ) : VersionedEvent<Wallet.Id> {
+        override val modelName get() = "Wallet"
+    }
+}
+
+fun IntegrationModelEvent.deposit(events: EventFormat): Deposit? = try {
+    read<Deposit>(events)
+} catch (_: TooOldException) {
+    read<BeforeMoney.Deposit>(events)?.let { Deposit(it.modelId, Money(it.depositAmount.toLong() * 100, "EUR")) }
+}
+```
+Every consumer calls `event.deposit(events)`. Deploy them all, and then the producer. A consumer that was forgotten fails with a `TooNewException`. Under a new name it would miss the events in silence.
+
+*Some consumer cannot be deployed in time.* Raise a new event beside the old one, and the old one first: `raiseEvent(Deposit(..), DepositSettled(..))`. Consumers of the old event do not look at the new one, and each can move when it has read past the first pair: older events have no second one. If it moves between the two of a pair, it handles that change twice. Their ids differ, so it has to recognise them by their `uowId`. Stop raising the old event when nobody listens to it any more.
+
+**The version travels in one column** of `model_events`, `event_version`. A consumer of your own passes it on when it builds the `IntegrationModelEvent`: `version = row.eventVersion?.let(EventVersion::parse)`.
+
+**Converting an event.** All properties of its class are published, `modelId` included, so an event with something to hide stays as it is. A `modelName` that the class itself stores is published as well; one from a parent that is not serializable, or from a getter, is not. No check can compare the name in `@Wire` with the event's `modelName` before the event is raised, so give each converted event a spec that raises it through `Persisting`. `@Transient` does not help: a reader would take the default for the value, so the check refuses it. Compare the new JSON with the old in a spec, because consumers that still pick fields go on reading it. Events that were written before the change have no version, and `read` throws `NotVersionedException` for them. So move the consumers to `read` one deploy later, and as long as older events can come back, from a replay or a dead letter queue, catch that exception and keep the old way of reading for them.
+
+**What a pin cannot see:** a changed default value, which matters only for events older than the field; a hand-written serializer that writes something else under the same name, or that borrows the descriptor of another; and a `check` in the event's `init`, which runs again on every read and can refuse older events.
 
 ### Unit of work validation
 After writing your first unit of work, you probably want to know - how do I test it?
