@@ -61,13 +61,6 @@ abstract class JooqBaseModelRepository<ID, MID, M, ME, R>(
         return fromRecord(record) as ME
     }
 
-    override suspend fun <ME : M> add(context: TransactionalContext, models: List<ME>): List<ME> {
-        return persistRecords(context, models).map {
-            @Suppress("UNCHECKED_CAST")
-            fromRecord(it) as ME
-        }
-    }
-
     /**
      * This method meant to be used only by
      * [com.razz.eva.uow.ModelPersisting#update]

@@ -504,19 +504,16 @@ Entity repositories follow the same pattern as Model repositories but without ve
 // For entities that can only be added
 interface EntityRepository<E : CreatableEntity> {
     suspend fun add(context: TransactionalContext, entity: E): E
-    suspend fun add(context: TransactionalContext, entities: List<E>): List<E>
 }
 
 // For entities that can be added and updated
 interface UpdatableEntityRepository<E : UpdatableEntity> : EntityRepository<E> {
     suspend fun update(context: TransactionalContext, entity: E): E
-    suspend fun update(context: TransactionalContext, entities: List<E>): List<E>
 }
 
 // For entities that can be added, updated and deleted
 interface DeletableEntityRepository<E : DeletableEntity> : UpdatableEntityRepository<E> {
     suspend fun delete(context: TransactionalContext, entity: E): Boolean
-    suspend fun delete(context: TransactionalContext, entities: List<E>): Int
 }
 ```
 
@@ -838,8 +835,8 @@ The witness itself is opt-in, but these changes reach every consumer:
 
 #### Upgrading to 0.49: breaking changes
 
-- **`PersistOrder.Unspecified` is gone.** Delete it, and the unit of work writes in registration order, one statement for each model and entity. It also put the writes of one class into one statement. A unit of work that needs that, such as an import, registers one entity that holds all the rows. The `add` of that entity's repository calls `add(context, rows)` of the repository of the rows, which is still one `INSERT`.
-- **A list is updated and deleted one by one.** `update(context, models)` of a model repository, and `update` and `delete` of a list of entities or `delete` of a list of keys, call the method for one element for each. An override for a list that calls `super` now also runs your override for one element, so keep only the latter. An empty list does nothing, where `update` threw `IllegalArgumentException`. `delete` returns how many elements deleted something, not how many rows. A stale record names the first model that is stale, not all of them. `AbstractJooqRepository.updateRecords` is gone.
+- **`PersistOrder.Unspecified` is gone.** Delete it, and the unit of work writes in registration order, one statement for each model and entity. It also put the writes of one class into one statement. A unit of work that needs that, such as an import, registers one entity that holds all the rows. The `add` of that entity's repository writes them with an `INSERT` of its own: an `insertQuery` with `addRecord` for each row, run by `executeQuery` of the `QueryExecutor`.
+- **The repositories write no lists.** `add`, `update` and `delete` of a list of models, entities or keys are gone, with `persistRecords` and `updateRecords` of `AbstractJooqRepository`: eva no longer calls them. Delete an override that only calls the method for one element. An override with a statement of its own can stay as a plain method, without `override`. For specs, `com.razz.eva.test.repository` in `eva-test` has `add(context, list)` and `update(context, list)` as extensions that write one by one: import them.
 - **The rows of a unit of work's events are written in one statement**, an insert into `uow_events` with the insert into `model_events` in its `WITH` clause. That saves a round trip when there are model events. The tables, the rows, their order and the exceptions are the same. A `QueryExecutor` that looks for these inserts, and a trace, now sees one statement, the one for `uow_events`.
 - **On Vert.x a unit of work sends its writes without waiting for each answer.** See [Write order](#write-order). A unit of work that fails gets the same exception as before, but writes behind the one that failed may have run until the transaction rolls back. If they wait for a lock, a timeout around the unit of work can end first and take the place of that exception. They can also deadlock with another unit of work, and Postgres may end the healthy one: a write of a model then fails with `StaleRecordException`, which the default retry takes, and a write of an entity or of the events with the exception of the driver, which it does not. On JDBC the writes still go one at a time.
 

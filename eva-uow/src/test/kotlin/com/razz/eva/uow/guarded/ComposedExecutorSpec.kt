@@ -125,12 +125,9 @@ class ComposedExecutorSpec : FunSpec({
     beforeTest {
         clearMocks(employees, departments, aggregates)
         coEvery { employees.update(any(), any<Employee>()) } answers { secondArg() }
-        coEvery { employees.update(any(), any<List<Employee>>()) } answers { secondArg() }
         coEvery { employees.touch(any(), any<Employee>()) } answers { secondArg() }
         coEvery { departments.update(any(), any<Department<*>>()) } answers { secondArg() }
-        coEvery { departments.update(any(), any<List<Department<*>>>()) } answers { secondArg() }
         coEvery { departments.add(any(), any<Department<*>>()) } answers { secondArg() }
-        coEvery { departments.add(any(), any<List<Department<*>>>()) } answers { secondArg() }
         coEvery { departments.touch(any(), any<Department<*>>()) } answers { secondArg() }
         coEvery { aggregates.update(any(), any<DeptAggregate<*>>()) } answers { secondArg() }
         events.clear()
@@ -183,7 +180,6 @@ class ComposedExecutorSpec : FunSpec({
         "in the unit that changed it"
     fun noWrites() {
         coVerify(exactly = 0) { employees.update(any(), any<Employee>()) }
-        coVerify(exactly = 0) { employees.update(any(), any<List<Employee>>()) }
         coVerify(exactly = 0) { employees.touch(any(), any<Employee>()) }
         coVerify(exactly = 0) { departments.update(any(), any<Department<*>>()) }
         coVerify(exactly = 0) { departments.touch(any(), any<Department<*>>()) }

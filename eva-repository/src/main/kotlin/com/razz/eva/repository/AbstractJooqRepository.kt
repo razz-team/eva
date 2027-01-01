@@ -116,36 +116,6 @@ abstract class AbstractJooqRepository<ID, MID, M, ME, R>(
         return added ?: throw IllegalStateException("Too many rows updated")
     }
 
-    protected suspend fun persistRecords(context: TransactionalContext, models: List<M>): List<R> {
-        when {
-            models.isEmpty() -> throw IllegalArgumentException("No models provided for insert")
-            models.size == 1 -> {
-                // just for optimization's sake, this version is capable of handling single record update
-                return listOf(persistRecord(context, models.first()))
-            }
-        }
-        val insertQuery = models.fold(dslContext.insertQuery(table)) { query, model ->
-            require(model.isNew()) {
-                "Can insert only new model"
-            }
-            query.newRecord()
-            prepareQuery(context, model, query)
-        }
-        val added = wrapException(models.first()) {
-            queryExecutor.executeStore(
-                dslContext = dslContext,
-                jooqQuery = insertQuery,
-                table = table,
-            )
-        }
-        if (added.size != models.size) {
-            throw IllegalStateException(
-                "${models.size} models were queried for insert, while ${added.size} rows were inserted",
-            )
-        }
-        return added
-    }
-
     protected suspend fun updateRecord(context: TransactionalContext, model: M): R {
         require(model.isDirty()) {
             "Can update only dirty model"

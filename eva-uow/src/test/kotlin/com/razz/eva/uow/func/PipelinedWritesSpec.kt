@@ -38,6 +38,8 @@ import com.razz.eva.repository.TransactionalContext
 import com.razz.eva.repository.hasEntityRepo
 import com.razz.eva.repository.hasRepo
 import com.razz.eva.test.domain.persistentStateV1
+import com.razz.eva.test.schema.Tables.TAG
+import com.razz.eva.test.schema.tables.records.TagRecord
 import com.razz.eva.uow.AddEntity
 import com.razz.eva.uow.AddModel
 import com.razz.eva.uow.EntityChange
@@ -80,12 +82,17 @@ private typealias Dept = DeptAggregate<List<Employee>>
 
 private class TagImport(val tags: List<Tag>) : CreatableEntity()
 
-private class TagImportRepository(private val tagRepo: TagRepository) : EntityRepository<TagImport> {
-    override suspend fun add(context: TransactionalContext, entity: TagImport): TagImport =
-        TagImport(tagRepo.add(context, entity.tags))
-
-    override suspend fun add(context: TransactionalContext, entities: List<TagImport>): List<TagImport> =
-        entities.map { add(context, it) }
+private class TagImportRepository(
+    private val executor: QueryExecutor,
+    private val dslContext: DSLContext,
+) : EntityRepository<TagImport> {
+    override suspend fun add(context: TransactionalContext, entity: TagImport): TagImport {
+        val insert = dslContext.insertQuery(TAG).apply {
+            entity.tags.forEach { addRecord(TagRecord(it.subjectId, it.name, it.value)) }
+        }
+        executor.executeQuery(dslContext, insert)
+        return entity
+    }
 }
 
 /** Vert.x, where eva sends its own writes together. The spec runs on it whatever executor the build uses. */
@@ -140,7 +147,7 @@ class PipelinedWritesSpec : FunSpec({
             Employee::class hasRepo employees,
         ),
         entityRepos = EntityRepos(
-            TagImport::class hasEntityRepo TagImportRepository(TagRepository(executor, dslContext)),
+            TagImport::class hasEntityRepo TagImportRepository(executor, dslContext),
         ),
         eventRepository = events,
         paramsSerializer = KotlinxParamsSerializer(),

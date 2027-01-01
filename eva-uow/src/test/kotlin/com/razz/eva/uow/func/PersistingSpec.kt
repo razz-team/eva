@@ -135,20 +135,10 @@ private class SuspendingRepo(
     override suspend fun <ME : Model<ModelId<Comparable<Any>>, *>> add(context: TransactionalContext, model: ME): ME =
         writing(model::class.simpleName.orEmpty(), model)
 
-    override suspend fun <ME : Model<ModelId<Comparable<Any>>, *>> add(
-        context: TransactionalContext,
-        models: List<ME>,
-    ): List<ME> = writing(models.first()::class.simpleName.orEmpty(), models)
-
     override suspend fun <ME : Model<ModelId<Comparable<Any>>, *>> update(
         context: TransactionalContext,
         model: ME,
     ): ME = writing(model::class.simpleName.orEmpty(), model)
-
-    override suspend fun <ME : Model<ModelId<Comparable<Any>>, *>> update(
-        context: TransactionalContext,
-        models: List<ME>,
-    ): List<ME> = writing(models.first()::class.simpleName.orEmpty(), models)
 
     override suspend fun <ME : Model<ModelId<Comparable<Any>>, *>> touch(
         context: TransactionalContext,

@@ -21,9 +21,6 @@ class SpyKeyDeletableEntityRepo<E : DeletableEntity, K : EntityKey<E>>(
         return entity
     }
 
-    override suspend fun add(context: TransactionalContext, entities: List<E>): List<E> =
-        entities.map { add(context, it) }
-
     override suspend fun update(context: TransactionalContext, entity: E): E {
         history.add(EntityUpdated(context, entity))
         return entity
@@ -48,7 +45,4 @@ class SpyCreatableEntityRepo(
         history.add(EntityAdded(context, entity))
         return entity
     }
-
-    override suspend fun add(context: TransactionalContext, entities: List<CreatableEntity>): List<CreatableEntity> =
-        entities.map { add(context, it) }
 }

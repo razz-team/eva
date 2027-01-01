@@ -43,28 +43,6 @@ abstract class JooqBaseEntityRepository<E : CreatableEntity, R : BaseEntityRecor
         }
     }
 
-    override suspend fun add(context: TransactionalContext, entities: List<E>): List<E> {
-        if (entities.isEmpty()) throw IllegalArgumentException("No entities provided for insert")
-        if (entities.size == 1) return listOf(add(context, entities.first()))
-        val insertQuery = entities.fold(dslContext.insertQuery(table)) { query, entity ->
-            val record = toRecord(entity)
-            query.newRecord()
-            query.setRecord(record)
-            query
-        }
-        val added = queryExecutor.executeStore(
-            dslContext = dslContext,
-            jooqQuery = insertQuery,
-            table = table,
-        )
-        if (added.size != entities.size) {
-            throw IllegalStateException(
-                "${entities.size} entities queried for insert, ${added.size} inserted",
-            )
-        }
-        return added.map(::fromRecord)
-    }
-
     @Deprecated("Use listAllWhere with limit instead to avoid OOM")
     protected suspend fun listAllWhere(
         condition: Condition,

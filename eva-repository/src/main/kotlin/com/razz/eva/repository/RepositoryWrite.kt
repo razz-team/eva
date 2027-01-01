@@ -35,7 +35,7 @@ internal enum class RepositoryWrite(private val method: String, private val writ
         .declaringClass in EVAS_OWN
 
     private companion object {
-        // the write methods of these classes, for one model or entity, send exactly one statement each
+        // the write methods of these classes send exactly one statement each
         private val EVAS_OWN = setOf(
             JooqBaseModelRepository::class.java,
             JooqAggregateRepository::class.java,

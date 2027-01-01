@@ -37,7 +37,7 @@ class WritableEntityRepository(
         entities: List<E>,
         txStartedAt: Instant = clock.instant(),
     ): List<E> = inTransaction(txStartedAt) { context ->
-        entityRepos.repoFor(entities.first()).add(context, entities)
+        entities.map { entityRepos.repoFor(it).add(context, it) }
     }
 
     suspend fun <E : UpdatableEntity> update(
@@ -51,7 +51,7 @@ class WritableEntityRepository(
         entities: List<E>,
         txStartedAt: Instant = clock.instant(),
     ): List<E> = inTransaction(txStartedAt) { context ->
-        entityRepos.updatableRepoFor(entities.first()).update(context, entities)
+        entities.map { entityRepos.updatableRepoFor(it).update(context, it) }
     }
 
     suspend fun <E : DeletableEntity> delete(
@@ -65,6 +65,6 @@ class WritableEntityRepository(
         entities: List<E>,
         txStartedAt: Instant = clock.instant(),
     ): Int = inTransaction(txStartedAt) { context ->
-        entityRepos.deletableRepoFor(entities.first()).delete(context, entities)
+        entities.count { entityRepos.deletableRepoFor(it).delete(context, it) }
     }
 }

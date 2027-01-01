@@ -36,8 +36,8 @@ class WritableModelRepository(
     suspend fun <ID : ModelId<out Comparable<*>>, E : ModelEvent<ID>, M : Model<ID, E>> add(
         models: List<M>,
         txStartedAt: Instant = clock.instant(),
-    ): List<M> = inTransaction(txStartedAt) {
-        modelRepos.repoFor(models.first()).add(it, models)
+    ): List<M> = inTransaction(txStartedAt) { context ->
+        models.map { modelRepos.repoFor(it).add(context, it) }
     }
 
     suspend fun <ID : ModelId<out Comparable<*>>, E : ModelEvent<ID>, M : Model<ID, E>> update(
@@ -50,7 +50,7 @@ class WritableModelRepository(
     suspend fun <ID : ModelId<out Comparable<*>>, E : ModelEvent<ID>, M : Model<ID, E>> update(
         models: List<M>,
         txStartedAt: Instant = clock.instant(),
-    ): List<M> = inTransaction(txStartedAt) {
-        modelRepos.repoFor(models.first()).update(it, models)
+    ): List<M> = inTransaction(txStartedAt) { context ->
+        models.map { modelRepos.repoFor(it).update(context, it) }
     }
 }
