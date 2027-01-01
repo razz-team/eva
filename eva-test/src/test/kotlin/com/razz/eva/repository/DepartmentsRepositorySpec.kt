@@ -12,6 +12,7 @@ import com.razz.eva.domain.Ration.BUBALEH
 import com.razz.eva.domain.Ration.SHAKSHOUKA
 import com.razz.eva.domain.Version
 import com.razz.eva.domain.Version.Companion.version
+import com.razz.eva.persistence.PersistenceException.StaleRecordException
 import com.razz.eva.test.repository.RepositorySpec
 import io.kotest.assertions.throwables.shouldThrow
 import io.kotest.matchers.shouldBe
@@ -153,6 +154,19 @@ class DepartmentsRepositorySpec : RepositorySpec(TestEvaRepositoryHelper, {
                             version() shouldBe version(2)
                         }
                     }
+                }
+            }
+
+            When("Principal updates departments read before that update") {
+                val attempt = suspend {
+                    inTransaction { context ->
+                        repo.update(context, storedDepartments.map { it.rename("Stale ${it.name}") })
+                    }
+                }
+
+                Then("The first of them is named as stale") {
+                    shouldThrow<StaleRecordException> { attempt() }.modelIds shouldBe
+                        setOf(storedDepartments.first().id())
                 }
             }
 

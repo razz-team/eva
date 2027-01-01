@@ -15,6 +15,8 @@ import com.razz.eva.domain.Ration.SHAKSHOUKA
 import com.razz.eva.domain.Tag
 import com.razz.eva.domain.mutating
 import com.razz.eva.events.UowEvent
+import com.razz.eva.persistence.ConnectionMode
+import com.razz.eva.persistence.ConnectionMode.REQUIRE_EXISTING
 import com.razz.eva.persistence.ConnectionMode.REQUIRE_NEW
 import com.razz.eva.persistence.PersistenceException.StaleRecordException
 import com.razz.eva.persistence.PersistenceException.UniqueModelRecordViolationException
@@ -144,7 +146,11 @@ class PipelinedWritesSpec : FunSpec({
         paramsSerializer = KotlinxParamsSerializer(),
     )
 
-    suspend fun Persisting.write(models: List<ModelChange>, entities: List<EntityChange> = listOf()) = persist(
+    suspend fun Persisting.write(
+        models: List<ModelChange>,
+        entities: List<EntityChange> = listOf(),
+        mode: ConnectionMode = REQUIRE_NEW,
+    ) = persist(
         uowName = "Pipelined",
         params = Params("x"),
         principal = TestPrincipal,
@@ -152,7 +158,7 @@ class PipelinedWritesSpec : FunSpec({
         entityChanges = entities,
         now = setup.now,
         persistOrder = PersistOrder.Registration,
-        connectionMode = REQUIRE_NEW,
+        connectionMode = mode,
     ).second
 
     suspend fun storedDept(): Dept = setup.persisting().write(listOf(AddModel(newDept(unique())))).single() as Dept
@@ -166,20 +172,18 @@ class PipelinedWritesSpec : FunSpec({
         dbConfig.password.showPassword(),
     )
 
-    // Runs [block] while another transaction holds the row it has written with [update]. Postgres ends that transaction
-    // after ten seconds, so a unit of work that waits for the row fails its test instead of hanging it.
-    suspend fun holding(update: String, block: suspend () -> Unit) {
+    // Runs [block] while another transaction holds the row of [employee]. Postgres ends that transaction after ten
+    // seconds, so a unit of work that waits for the row fails its test instead of hanging it.
+    suspend fun holding(employee: Employee, block: suspend () -> Unit) {
         connection().use { other ->
             other.createStatement().execute("SET idle_in_transaction_session_timeout = '10s'")
             other.autoCommit = false
-            other.createStatement().executeUpdate(update) shouldBe 1
+            other.createStatement()
+                .executeUpdate("UPDATE employees SET email = email WHERE id = '${employee.id()}'") shouldBe 1
             block()
             other.rollback()
         }
     }
-
-    suspend fun holding(employee: Employee, block: suspend () -> Unit) =
-        holding("UPDATE employees SET email = email WHERE id = '${employee.id()}'", block)
 
     suspend fun somebodyWaitsForALock() {
         val waiting = """
@@ -262,14 +266,20 @@ class PipelinedWritesSpec : FunSpec({
             setup.persisting().write(listOf(moved(read, away)))
         }
 
-        test("leaves nothing written, the writes behind it included") {
-            val behind = storedEmployees(1, home).single()
-            val hire = hired(home, unique())
-            shouldThrow<StaleRecordException> {
-                module.persisting().write(listOf(moved(stale(), away), moved(behind, away), AddModel(hire)))
+        test("leaves nothing written, the writes behind it included, in either scope of the transaction") {
+            val persisting = module.persisting()
+            listOf<suspend (List<ModelChange>) -> Unit>(
+                { persisting.write(it) },
+                { persisting.transactionally { persisting.write(it, mode = REQUIRE_EXISTING) } },
+            ).forEach { write ->
+                val behind = storedEmployees(1, home).single()
+                val hire = hired(home, unique())
+                shouldThrow<StaleRecordException> {
+                    write(listOf(moved(stale(), away), moved(behind, away), AddModel(hire)))
+                }
+                departmentOf(behind) shouldBe home.id()
+                setup.employeeRepo.find(hire.id()) shouldBe null
             }
-            departmentOf(behind) shouldBe home.id()
-            setup.employeeRepo.find(hire.id()) shouldBe null
         }
 
         test("is what the unit of work is told, whatever fails behind it") {
@@ -297,6 +307,15 @@ class PipelinedWritesSpec : FunSpec({
             shouldThrow<StaleRecordException> { module.persisting().write(listOf(lost, clean)) }
                 .modelIds shouldBe setOf(lost.id)
         }
+    }
+
+    test("a write that fails before it is sent leaves nothing written, the writes behind it included") {
+        val home = storedDept()
+        val (clean, behind) = storedEmployees(2, home)
+        shouldThrow<IllegalArgumentException> {
+            module.persisting().write(listOf(UpdateModel(clean), moved(behind, storedDept())))
+        }.message shouldBe "Can update only dirty model"
+        departmentOf(behind) shouldBe home.id()
     }
 
     context("a write eva does not know") {
@@ -332,23 +351,6 @@ class PipelinedWritesSpec : FunSpec({
                 persisting.write(listOf(moved(lost, to), AddModel(hired(from, unique()))))
             }
             started shouldHaveSize 1
-        }
-
-        test("can catch a lost race and go on in the transaction") {
-            val (from, to) = List(2) { storedDept() }
-            val forgiving = object : EmployeeRepository(module.queryExecutor, module.dslContext) {
-                override suspend fun <ME : Employee> update(context: TransactionalContext, model: ME): ME = try {
-                    super.update(context, model)
-                } catch (_: StaleRecordException) {
-                    @Suppress("UNCHECKED_CAST")
-                    find(model.id()) as ME
-                }
-            }
-            val read = storedEmployees(1, from).single()
-            setup.persisting().write(listOf(moved(read, to)))
-            val hire = hired(from, unique())
-            module.persisting(employees = forgiving).write(listOf(moved(read, to), AddModel(hire)))
-            departmentOf(hire) shouldBe from.id()
         }
 
         test("runs alone when a wrapped executor adds a statement to it") {

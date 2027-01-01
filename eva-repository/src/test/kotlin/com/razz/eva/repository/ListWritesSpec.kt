@@ -58,4 +58,12 @@ class ListWritesSpec : FunSpec({
             deleted shouldBe tags.map { it.subjectId }
         }
     }
+
+    test("an empty list is updated and deleted with no statement") {
+        val executor = FakeMemorizingQueryExecutor()
+        repository(executor).update(context, listOf()) shouldBe listOf()
+        repository(executor).delete(context, listOf<Tag>()) shouldBe 0
+        repository(executor).delete(context, listOf<Tag.Key>()) shouldBe 0
+        executor.executionHistory shouldBe listOf()
+    }
 })

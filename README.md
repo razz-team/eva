@@ -839,9 +839,9 @@ The witness itself is opt-in, but these changes reach every consumer:
 #### Upgrading to 0.49: breaking changes
 
 - **`PersistOrder.Unspecified` is gone.** Delete it, and the unit of work writes in registration order, one statement for each model and entity. It also put the writes of one class into one statement. A unit of work that needs that, such as an import, registers one entity that holds all the rows. The `add` of that entity's repository calls `add(context, rows)` of the repository of the rows, which is still one `INSERT`.
-- **A list is updated and deleted one by one.** `update(context, models)` of a model repository, and `update` and `delete` of a list in an entity repository, write one statement for each element. They do nothing for an empty list, where `update` threw `IllegalArgumentException`. A stale record names the first model that is stale, not all of them. `AbstractJooqRepository.updateRecords` is gone.
+- **A list is updated and deleted one by one.** `update(context, models)` of a model repository, and `update` and `delete` of a list of entities or `delete` of a list of keys, call the method for one element for each. An override for a list that calls `super` now also runs your override for one element, so keep only the latter. An empty list does nothing, where `update` threw `IllegalArgumentException`. `delete` returns how many elements deleted something, not how many rows. A stale record names the first model that is stale, not all of them. `AbstractJooqRepository.updateRecords` is gone.
 - **The rows of a unit of work's events are written in one statement**, an insert into `uow_events` with the insert into `model_events` in its `WITH` clause. That saves a round trip when there are model events. The tables, the rows, their order and the exceptions are the same. A `QueryExecutor` that looks for these inserts, and a trace, now sees one statement, the one for `uow_events`.
-- **On Vert.x a unit of work sends its writes without waiting for each answer.** See [Write order](#write-order). A unit of work that meets a stale record gets `StaleRecordException` as before, but the writes behind that record may have run until the transaction rolls back. Nothing changes on JDBC.
+- **On Vert.x a unit of work sends its writes without waiting for each answer.** See [Write order](#write-order). A unit of work that fails gets the same exception as before, but writes behind the one that failed may have run until the transaction rolls back. If they wait for a lock, a timeout around the unit of work can end first and take the place of that exception. They can also deadlock with another unit of work, and Postgres may end the healthy one: a write of a model then fails with `StaleRecordException`, which the default retry takes, and a write of an entity or of the events with the exception of the driver, which it does not. On JDBC the writes still go one at a time.
 
 #### Returning persisted models with `roundtrip { }`
 
@@ -1436,9 +1436,11 @@ changes another unit built writes in that unit's order. A composed child's custo
 On Vert.x eva sends the writes in this order without waiting for each answer, so a unit of work takes three round trips
 however many models it writes: `BEGIN`, the writes with their events, and `COMMIT`. A statement that the connection has
 not prepared yet takes one more, and so does each time the unit fills the connection's `pipeliningLimit`. The unit of
-work still gets its first failure, and then nothing is written. The writes behind a stale record have been sent by then,
-so they run, and can wait for a lock or deadlock, before the transaction rolls back. All this holds for the writes that
-eva's repositories and `JooqEventRepository` implement. A write you override or implement yourself, and every write
+work still gets its first failure, and nothing is committed. Postgres does not see every failure: to it, an update that
+matches no row is a success. The writes behind a stale record, or behind a write that fails in the repository's own
+code, have been sent by then, so they run before the transaction rolls back. If one of them waits for a lock, the unit
+of work gets its failure only after that wait. All this holds for the writes that eva's repositories and
+`JooqEventRepository` implement. A write you override or implement yourself, and every write
 through a wrapped `QueryExecutor`, runs alone as on JDBC: after the writes before it have succeeded, and before any
 behind it starts. It may send several statements or read what the unit of work has written so far. To send one statement
 at a time everywhere, set `pipeliningLimit = 1` in the `PgConnectOptions` of the pool.
