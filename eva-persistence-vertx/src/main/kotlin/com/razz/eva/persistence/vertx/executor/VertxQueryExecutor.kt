@@ -1,5 +1,8 @@
 package com.razz.eva.persistence.vertx.executor
 
+import com.fasterxml.jackson.core.JsonParser
+import com.fasterxml.jackson.core.JsonToken.VALUE_NUMBER_FLOAT
+import com.fasterxml.jackson.core.util.JsonParserDelegate
 import com.razz.eva.domain.ModelId
 import com.razz.eva.persistence.ConnectionMode.REQUIRE_EXISTING
 import com.razz.eva.persistence.PersistenceException
@@ -19,7 +22,7 @@ import com.razz.eva.tracing.tracingDatabaseQueries
 import com.razz.eva.tracing.use
 import io.opentelemetry.api.OpenTelemetry
 import io.opentelemetry.api.OpenTelemetry.noop
-import io.vertx.core.json.Json
+import io.vertx.core.json.jackson.JacksonCodec
 import io.vertx.kotlin.coroutines.coAwait
 import io.vertx.pgclient.PgConnection
 import io.vertx.pgclient.PgException
@@ -121,9 +124,25 @@ class VertxQueryExecutor(
         jooqQuery: Query,
         fields: Array<out Field<*>>,
         table: Table<R>,
-    ): RowSet<R> = connection.preparedQuery(dslContext.renderNamedParams(jooqQuery)).mapping { row ->
-        convertRowToRecord(dslContext, row, fields, table)
-    }.execute(bindParams(dslContext, jooqQuery)).coAwait()
+    ): RowSet<R> {
+        val sql = jsonAsText(dslContext.renderNamedParams(jooqQuery), fields)
+        return connection.preparedQuery(sql).mapping { row ->
+            convertRowToRecord(dslContext, row, fields, table)
+        }.execute(bindParams(dslContext, jooqQuery)).coAwait()
+    }
+
+    // The client parses a JSON column before it hands it over, and rounds its decimals to a double. As text it comes
+    // the way Postgres has it. The query stays as it is inside: a cast in its own select list breaks its aliases.
+    // Postgres refuses a select here if a WITH of its own inserts, updates or deletes.
+    private fun jsonAsText(sql: String, fields: Array<out Field<*>>): String {
+        if (fields.none { it.holdsJson() }) return sql
+        val names = fields.indices.map { """"c$it"""" }
+        val columns = names.zip(fields) { name, field -> if (field.holdsJson()) "CAST($name AS text)" else name }
+        return """WITH "result" (${names.joinToString()}) AS ($sql) SELECT ${columns.joinToString()} FROM "result""""
+    }
+
+    private fun Field<*>.holdsJson(): Boolean =
+        dataType.sqlDataType == SQLDataType.JSON || dataType.sqlDataType == SQLDataType.JSONB
 
     private suspend fun <T> traced(jooqQuery: Query, dslContext: DSLContext, block: suspend () -> T): T {
         if (!tracingDatabaseQueries()) {
@@ -146,8 +165,8 @@ class VertxQueryExecutor(
     ): ListTuple = ListTuple(
         dslContext.extractParams(jooqQuery).values.filterNot { it.isInline }.map { bound ->
             when (val value = bound.value) {
-                is JSON -> Json.decodeValue(value.data()) ?: Tuple.JSON_NULL
-                is JSONB -> Json.decodeValue(value.data()) ?: Tuple.JSON_NULL
+                is JSON -> jsonParam(value.data())
+                is JSONB -> jsonParam(value.data())
                 is Instant -> LocalDateTime.ofInstant(value, UTC)
                 is LocalDate -> value
                 is Inet -> io.vertx.pgclient.data.Inet().setAddress(value.address()).setNetmask(value.prefix())
@@ -172,6 +191,9 @@ class VertxQueryExecutor(
             }
         },
     )
+
+    private fun jsonParam(text: String): Any =
+        JacksonCodec.fromParser(ExactDecimals(JacksonCodec.createParser(text)), Any::class.java) ?: Tuple.JSON_NULL
 
     // Elements mapped by the same rule the scalar branches use, or null when the component type is not one
     // of those and the jOOQ converter has to run instead.
@@ -224,12 +246,8 @@ class VertxQueryExecutor(
         for (i in fields.indices) {
             val field = fields[i]
             values[i] = when {
-                field.dataType.sqlDataType == SQLDataType.JSON -> row.getJson(i)?.let {
-                    if (it == Tuple.JSON_NULL) JSON.json("null") else JSON.json(Json.encode(it))
-                }
-                field.dataType.sqlDataType == SQLDataType.JSONB -> row.getJson(i)?.let {
-                    if (it == Tuple.JSON_NULL) JSONB.jsonb("null") else JSONB.jsonb(Json.encode(it))
-                }
+                field.dataType.sqlDataType == SQLDataType.JSON -> row.getString(i)?.let(JSON::json)
+                field.dataType.sqlDataType == SQLDataType.JSONB -> row.getString(i)?.let(JSONB::jsonb)
                 field.dataType.sqlDataType == SQLDataType.TIMESTAMP -> row.getLocalDateTime(i)?.toInstant(UTC)
                 field.dataType.sqlDataType == SQLDataType.DATE -> row.getLocalDate(i)
                 field.dataType.sqlDataType == SQLDataType.NUMERIC -> row.getBigDecimal(i)
@@ -308,6 +326,12 @@ class VertxQueryExecutor(
 
     private fun PgException.connectionUnavailable(): Boolean =
         sqlStateClass == C08_CONNECTION_EXCEPTION || sqlState in PG_CONNECTION_UNAVAILABLE
+}
+
+/** Gives a number with a fraction or an exponent with every digit, where a parser on its own gives a double. */
+private class ExactDecimals(parser: JsonParser) : JsonParserDelegate(parser) {
+    override fun getNumberValue(): Number =
+        if (currentToken() == VALUE_NUMBER_FLOAT) decimalValue else super.getNumberValue()
 }
 
 private val PgException.sqlStateClass get() = SQLStateClass.fromCode(sqlState)
