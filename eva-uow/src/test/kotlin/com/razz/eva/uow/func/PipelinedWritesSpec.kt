@@ -1,5 +1,6 @@
 package com.razz.eva.uow.func
 
+import com.razz.eva.domain.CreatableEntity
 import com.razz.eva.domain.Department
 import com.razz.eva.domain.Department.OwnedDepartment
 import com.razz.eva.domain.DepartmentEvent.OwnedDepartmentCreated
@@ -25,6 +26,7 @@ import com.razz.eva.repository.DepartmentRepository
 import com.razz.eva.repository.DeptAggregateRepository
 import com.razz.eva.repository.EmployeeRepository
 import com.razz.eva.repository.EntityRepos
+import com.razz.eva.repository.EntityRepository
 import com.razz.eva.repository.EventRepository
 import com.razz.eva.repository.JooqEventRepository
 import com.razz.eva.repository.ModelRepos
@@ -34,6 +36,7 @@ import com.razz.eva.repository.TransactionalContext
 import com.razz.eva.repository.hasEntityRepo
 import com.razz.eva.repository.hasRepo
 import com.razz.eva.test.domain.persistentStateV1
+import com.razz.eva.uow.AddEntity
 import com.razz.eva.uow.AddModel
 import com.razz.eva.uow.EntityChange
 import com.razz.eva.uow.ModelChange
@@ -72,6 +75,16 @@ import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.Duration.Companion.seconds
 
 private typealias Dept = DeptAggregate<List<Employee>>
+
+private class TagImport(val tags: List<Tag>) : CreatableEntity()
+
+private class TagImportRepository(private val tagRepo: TagRepository) : EntityRepository<TagImport> {
+    override suspend fun add(context: TransactionalContext, entity: TagImport): TagImport =
+        TagImport(tagRepo.add(context, entity.tags))
+
+    override suspend fun add(context: TransactionalContext, entities: List<TagImport>): List<TagImport> =
+        entities.map { add(context, it) }
+}
 
 /** Vert.x, where eva sends its own writes together. The spec runs on it whatever executor the build uses. */
 class PipelinedWritesSpec : FunSpec({
@@ -124,7 +137,9 @@ class PipelinedWritesSpec : FunSpec({
             Department::class hasRepo DepartmentRepository(executor, dslContext),
             Employee::class hasRepo employees,
         ),
-        entityRepos = EntityRepos(Tag::class hasEntityRepo TagRepository(executor, dslContext)),
+        entityRepos = EntityRepos(
+            TagImport::class hasEntityRepo TagImportRepository(TagRepository(executor, dslContext)),
+        ),
         eventRepository = events,
         paramsSerializer = KotlinxParamsSerializer(),
     )
@@ -245,6 +260,16 @@ class PipelinedWritesSpec : FunSpec({
         // read, and then changed by somebody else
         suspend fun stale(): Employee = storedEmployees(1, home).single().also { read ->
             setup.persisting().write(listOf(moved(read, away)))
+        }
+
+        test("leaves nothing written, the writes behind it included") {
+            val behind = storedEmployees(1, home).single()
+            val hire = hired(home, unique())
+            shouldThrow<StaleRecordException> {
+                module.persisting().write(listOf(moved(stale(), away), moved(behind, away), AddModel(hire)))
+            }
+            departmentOf(behind) shouldBe home.id()
+            setup.employeeRepo.find(hire.id()) shouldBe null
         }
 
         test("is what the unit of work is told, whatever fails behind it") {
@@ -401,6 +426,21 @@ class PipelinedWritesSpec : FunSpec({
                 generateSequence { if (rows.next()) rows.getString(1) to rows.getBoolean(2) else null }.toList()
             }
             stored shouldBe uowEvent.modelEvents.map { (id, _) -> id.uuidValue().toString() to true }
+        }
+    }
+
+    ExecutorType.entries.forEach { executor ->
+        test("an entity that holds many rows writes them in one statement, on $executor") {
+            val tags = List(3) { Tag.tag(randomUUID(), "imported", "$it") }
+            PostgresProxy(database.host(), database.port()).use { proxy ->
+                val proxied = moduleOn(executor, DbNodeAddress("127.0.0.1", proxy.port), 1).persisting()
+                val requests = proxy.recording(oneWay = Duration.ZERO) {
+                    proxied.write(models = listOf(), entities = listOf(AddEntity(TagImport(tags))))
+                }
+                requests.flatMap { it.statements }.filter { it.startsWith("insert into \"tag\"") } shouldHaveSize 1
+            }
+            val stored = TagRepository(setup.queryExecutor, setup.dslContext)
+            stored.listBySubjects(tags.map { it.subjectId }).values.flatten().toSet() shouldBe tags.toSet()
         }
     }
 

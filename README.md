@@ -838,10 +838,10 @@ The witness itself is opt-in, but these changes reach every consumer:
 
 #### Upgrading to 0.49: breaking changes
 
-- **`PersistOrder.Unspecified` is gone.** Delete it, and the unit of work writes in registration order, one statement for each model and entity. It also put the writes of one class into one statement. A unit of work that needs that, such as an import, registers one entity that holds all the rows, and writes them in the `add` of that entity's repository.
+- **`PersistOrder.Unspecified` is gone.** Delete it, and the unit of work writes in registration order, one statement for each model and entity. It also put the writes of one class into one statement. A unit of work that needs that, such as an import, registers one entity that holds all the rows. The `add` of that entity's repository calls `add(context, rows)` of the repository of the rows, which is still one `INSERT`.
+- **A list is updated and deleted one by one.** `update(context, models)` of a model repository, and `update` and `delete` of a list in an entity repository, write one statement for each element. They do nothing for an empty list, where `update` threw `IllegalArgumentException`. A stale record names the first model that is stale, not all of them. `AbstractJooqRepository.updateRecords` is gone.
 - **The rows of a unit of work's events are written in one statement**, an insert into `uow_events` with the insert into `model_events` in its `WITH` clause. That saves a round trip when there are model events. The tables, the rows, their order and the exceptions are the same. A `QueryExecutor` that looks for these inserts, and a trace, now sees one statement, the one for `uow_events`.
-- **On Vert.x a unit of work sends its writes without waiting for each answer.** See [Write order](#write-order). A stale record then also shows in the Postgres log, as `invalid input syntax for type integer: "eva: the update matched no row, rows: 0"`: with that error Postgres refuses the writes that were already sent behind it. The unit of work gets `StaleRecordException` as before. Nothing changes on JDBC.
-- **`AbstractJooqRepository.touchRecord` takes the `TransactionalContext` first**, as `updateRecord` does.
+- **On Vert.x a unit of work sends its writes without waiting for each answer.** See [Write order](#write-order). A unit of work that meets a stale record gets `StaleRecordException` as before, but the writes behind that record may have run until the transaction rolls back. Nothing changes on JDBC.
 
 #### Returning persisted models with `roundtrip { }`
 
@@ -1436,7 +1436,8 @@ changes another unit built writes in that unit's order. A composed child's custo
 On Vert.x eva sends the writes in this order without waiting for each answer, so a unit of work takes three round trips
 however many models it writes: `BEGIN`, the writes with their events, and `COMMIT`. A statement that the connection has
 not prepared yet takes one more, and so does each time the unit fills the connection's `pipeliningLimit`. The unit of
-work still stops at its first failure, a stale record included, and gets that failure. This holds for the writes that
+work still gets its first failure, and then nothing is written. The writes behind a stale record have been sent by then,
+so they run, and can wait for a lock or deadlock, before the transaction rolls back. All this holds for the writes that
 eva's repositories and `JooqEventRepository` implement. A write you override or implement yourself, and every write
 through a wrapped `QueryExecutor`, runs alone as on JDBC: after the writes before it have succeeded, and before any
 behind it starts. It may send several statements or read what the unit of work has written so far. To send one statement
