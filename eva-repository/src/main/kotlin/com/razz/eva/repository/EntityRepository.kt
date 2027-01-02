@@ -14,8 +14,6 @@ import com.razz.eva.domain.UpdatableEntity
 interface EntityRepository<E : CreatableEntity> {
 
     suspend fun add(context: TransactionalContext, entity: E): E
-
-    suspend fun add(context: TransactionalContext, entities: List<E>): List<E>
 }
 
 /**
@@ -24,8 +22,6 @@ interface EntityRepository<E : CreatableEntity> {
 interface UpdatableEntityRepository<E : UpdatableEntity> : EntityRepository<E> {
 
     suspend fun update(context: TransactionalContext, entity: E): E
-
-    suspend fun update(context: TransactionalContext, entities: List<E>): List<E>
 }
 
 /**
@@ -34,6 +30,4 @@ interface UpdatableEntityRepository<E : UpdatableEntity> : EntityRepository<E> {
 interface DeletableEntityRepository<E : DeletableEntity> : UpdatableEntityRepository<E> {
 
     suspend fun delete(context: TransactionalContext, entity: E): Boolean
-
-    suspend fun delete(context: TransactionalContext, entities: List<E>): Int
 }

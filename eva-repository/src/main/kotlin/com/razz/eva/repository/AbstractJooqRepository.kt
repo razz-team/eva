@@ -8,12 +8,11 @@ import com.razz.eva.domain.ModelState.PersistentState.Companion.persistentState
 import com.razz.eva.domain.Version.Companion.version
 import com.razz.eva.persistence.PersistenceException.ConstraintViolation
 import com.razz.eva.persistence.PersistenceException.StaleRecordException
+import com.razz.eva.persistence.executor.PipeliningQueryExecutor
 import com.razz.eva.persistence.executor.QueryExecutor
 import com.razz.jooq.record.BaseModelRecord
 import org.jooq.Condition
 import org.jooq.DSLContext
-import org.jooq.EnumType
-import org.jooq.Field
 import org.jooq.Record
 import org.jooq.Select
 import org.jooq.SelectLimitStep
@@ -43,6 +42,8 @@ abstract class AbstractJooqRepository<ID, MID, M, ME, R>(
           M : Model<MID, ME>,
           ME : ModelEvent<MID>,
           R : BaseModelRecord<ID> {
+
+    internal val pipelines: Boolean = queryExecutor is PipeliningQueryExecutor
 
     protected abstract fun toRecord(model: M): R
 
@@ -93,20 +94,6 @@ abstract class AbstractJooqRepository<ID, MID, M, ME, R>(
         return storeQuery
     }
 
-    private fun <Q : UpdateQuery<R>> prepareUpdate(updateQuery: Q): Q {
-        return updateQuery.apply {
-            addConditions(
-                DSL.field(DSL.name(VALUES_ALIAS, tableId.unqualifiedName)).coerce(tableId.dataType).eq(
-                    DSL.field(DSL.name(ORIGIN_ALIAS, tableId.unqualifiedName)).coerce(tableId.dataType),
-                ),
-                DSL.field(DSL.name(VALUES_ALIAS, version.unqualifiedName)).coerce(version.dataType).eq(
-                    DSL.field(DSL.name(ORIGIN_ALIAS, version.unqualifiedName)).coerce(version.dataType).plus(1),
-                ),
-                // TODO map `partitionCond` to aliased fields
-            )
-        }
-    }
-
     private fun <Q : UpdateQuery<R>> prepareUpdate(model: M, updateQuery: Q): Q {
         updateQuery.addConditions(tableId.eq(dbId(model.id())))
         updateQuery.addConditions(version.eq(model.version().version))
@@ -127,36 +114,6 @@ abstract class AbstractJooqRepository<ID, MID, M, ME, R>(
             )
         }.singleOrNull()
         return added ?: throw IllegalStateException("Too many rows updated")
-    }
-
-    protected suspend fun persistRecords(context: TransactionalContext, models: List<M>): List<R> {
-        when {
-            models.isEmpty() -> throw IllegalArgumentException("No models provided for insert")
-            models.size == 1 -> {
-                // just for optimization's sake, this version is capable of handling single record update
-                return listOf(persistRecord(context, models.first()))
-            }
-        }
-        val insertQuery = models.fold(dslContext.insertQuery(table)) { query, model ->
-            require(model.isNew()) {
-                "Can insert only new model"
-            }
-            query.newRecord()
-            prepareQuery(context, model, query)
-        }
-        val added = wrapException(models.first()) {
-            queryExecutor.executeStore(
-                dslContext = dslContext,
-                jooqQuery = insertQuery,
-                table = table,
-            )
-        }
-        if (added.size != models.size) {
-            throw IllegalStateException(
-                "${models.size} models were queried for insert, while ${added.size} rows were inserted",
-            )
-        }
-        return added
     }
 
     protected suspend fun updateRecord(context: TransactionalContext, model: M): R {
@@ -206,73 +163,6 @@ abstract class AbstractJooqRepository<ID, MID, M, ME, R>(
             }
         }
     }
-
-    protected suspend fun updateRecords(context: TransactionalContext, models: List<M>): List<R> {
-        when {
-            models.isEmpty() -> throw IllegalArgumentException("No models provided for update")
-            models.size == 1 -> {
-                // just for optimization sake, this version is capable of handling single record update
-                return listOf(updateRecord(context, models.first()))
-            }
-        }
-        val records = models.map { model ->
-            require(model.isDirty()) {
-                "Can update only dirty model"
-            }
-            DSL.row(
-                *toRecord(context, model).run {
-                    setId(dbId(model.id()))
-                    valuesRow()
-                        .fields()
-                        .filterIndexed { i, _ -> createdAt != this.field(i) }
-                        .map { field ->
-                            if (EnumType::class.java.isAssignableFrom(field.type)) {
-                                field
-                            } else {
-                                field.cast(field.dataType)
-                            }
-                        }
-                        .toTypedArray()
-                },
-            )
-        }.toTypedArray()
-        val updateQuery = dslContext.updateQuery(ORIGIN_TABLE).apply {
-            addValues(destinationValues, sourceValues)
-            addFrom(DSL.values(*records).`as`(VALUES_ALIAS, *VALUES_ROW))
-        }.let(::prepareUpdate)
-        val updated = wrapException(models.first()) {
-            queryExecutor.executeStore(
-                dslContext = dslContext,
-                jooqQuery = updateQuery,
-                table = table,
-            )
-        }
-        when {
-            updated.size < models.size -> {
-                val modelByDbId = models.associateBy { dbId(it.id()) }
-                val updatedDbIds = updated.mapTo(mutableSetOf()) { it.get(tableId)!! }
-                val notUpdated = modelByDbId.keys.subtract(updatedDbIds)
-                    .mapTo(mutableSetOf()) { modelByDbId.getValue(it).id() }
-                throw StaleRecordException(notUpdated, table.name)
-            }
-            updated.size > models.size -> throw IllegalStateException(
-                "Only ${models.size} models were queried for update, while ${updated.size} rows were updated",
-            )
-        }
-        return updated
-    }
-
-    private fun Table<*>.onlyModifiableFields(): Array<Field<*>> = this.fields().filterNot { field ->
-        field.unqualifiedName == createdAt.unqualifiedName || field.unqualifiedName == tableId.unqualifiedName
-    }.toTypedArray()
-
-    private val ORIGIN_ALIAS = DSL.quotedName("T")
-    private val ORIGIN_TABLE = table.`as`(ORIGIN_ALIAS)
-    private val VALUES_ALIAS = DSL.quotedName("U")
-    private val VALUES_ROW = table.fields().filter { createdAt != it }.map { it.unqualifiedName }.toTypedArray()
-
-    private val destinationValues = DSL.row(*table.onlyModifiableFields())
-    private val sourceValues = DSL.row(*ORIGIN_TABLE.`as`(VALUES_ALIAS).onlyModifiableFields())
 
     private inline fun <R : Record, ME : M> wrapException(model: ME, block: () -> List<R>) = try {
         block()

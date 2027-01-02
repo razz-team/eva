@@ -3,6 +3,7 @@ package com.razz.eva.repository
 import com.razz.eva.domain.CreatableEntity
 import com.razz.eva.paging.Page
 import com.razz.eva.paging.PagedList
+import com.razz.eva.persistence.executor.PipeliningQueryExecutor
 import com.razz.eva.persistence.executor.QueryExecutor
 import com.razz.jooq.record.BaseEntityRecord
 import org.jooq.Condition
@@ -18,6 +19,8 @@ abstract class JooqBaseEntityRepository<E : CreatableEntity, R : BaseEntityRecor
     private val dslContext: DSLContext,
     private val table: Table<R>,
 ) : EntityRepository<E> {
+
+    internal val pipelines: Boolean = queryExecutor is PipeliningQueryExecutor
 
     protected abstract fun toRecord(entity: E): R
 
@@ -38,28 +41,6 @@ abstract class JooqBaseEntityRepository<E : CreatableEntity, R : BaseEntityRecor
             null -> throw IllegalStateException("Insert returned unexpected result")
             else -> fromRecord(added)
         }
-    }
-
-    override suspend fun add(context: TransactionalContext, entities: List<E>): List<E> {
-        if (entities.isEmpty()) throw IllegalArgumentException("No entities provided for insert")
-        if (entities.size == 1) return listOf(add(context, entities.first()))
-        val insertQuery = entities.fold(dslContext.insertQuery(table)) { query, entity ->
-            val record = toRecord(entity)
-            query.newRecord()
-            query.setRecord(record)
-            query
-        }
-        val added = queryExecutor.executeStore(
-            dslContext = dslContext,
-            jooqQuery = insertQuery,
-            table = table,
-        )
-        if (added.size != entities.size) {
-            throw IllegalStateException(
-                "${entities.size} entities queried for insert, ${added.size} inserted",
-            )
-        }
-        return added.map(::fromRecord)
     }
 
     @Deprecated("Use listAllWhere with limit instead to avoid OOM")

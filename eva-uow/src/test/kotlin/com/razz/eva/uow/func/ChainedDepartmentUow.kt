@@ -11,7 +11,6 @@ import com.razz.eva.domain.Ration.BUBALEH
 import com.razz.eva.persistence.PersistenceException
 import com.razz.eva.repository.DepartmentRepository
 import com.razz.eva.uow.ExecutionContext
-import com.razz.eva.uow.PersistOrder
 import com.razz.eva.uow.TestPrincipal
 import com.razz.eva.uow.guarded.EmployeesGuarded
 import com.razz.eva.uow.guarded.FailedAttempt
@@ -28,12 +27,11 @@ import java.util.UUID
 internal class ChainedDepartmentUow(
     executionContext: ExecutionContext,
     private val uowName: String,
-    order: PersistOrder,
     private val departments: DepartmentRepository,
     private val failures: MutableList<PersistenceException>,
 ) : GuardedUnitOfWork<TestPrincipal, TestProof<*>, ChainedDepartmentUow.Params, String>(
     executionContext,
-    Configuration(retry = null, persistOrder = order),
+    Configuration(retry = null),
     EmployeesGuarded,
     setOf(Department::class),
 ) {

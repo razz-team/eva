@@ -13,7 +13,8 @@ import com.razz.eva.domain.Ration.SHAKSHOUKA
 import com.razz.eva.domain.Version
 import com.razz.eva.domain.Version.Companion.version
 import com.razz.eva.test.repository.RepositorySpec
-import io.kotest.assertions.throwables.shouldThrow
+import com.razz.eva.test.repository.add
+import com.razz.eva.test.repository.update
 import io.kotest.matchers.shouldBe
 
 class DepartmentsRepositorySpec : RepositorySpec(TestEvaRepositoryHelper, {
@@ -78,19 +79,6 @@ class DepartmentsRepositorySpec : RepositorySpec(TestEvaRepositoryHelper, {
                 )
             }
 
-            When("Principal adds empty list of departments") {
-                val attempt = suspend {
-                    inTransaction { context ->
-                        repo.add(context, listOf())
-                    }
-                }
-
-                Then("Exception is thrown") {
-                    val ex = shouldThrow<IllegalArgumentException> { attempt() }
-                    ex.message shouldBe "No models provided for insert"
-                }
-            }
-
             val storedDepartments = mutableListOf<OwnedDepartment>()
             When("Principal adds new departments") {
                 inTransaction { context ->
@@ -110,19 +98,6 @@ class DepartmentsRepositorySpec : RepositorySpec(TestEvaRepositoryHelper, {
                         }
                         storedDepartments.add(actualDepartment)
                     }
-                }
-            }
-
-            When("Principal updates empty list of departments") {
-                val attempt = suspend {
-                    inTransaction { context ->
-                        repo.update(context, listOf())
-                    }
-                }
-
-                Then("Exception is thrown") {
-                    val ex = shouldThrow<IllegalArgumentException> { attempt() }
-                    ex.message shouldBe "No models provided for update"
                 }
             }
 

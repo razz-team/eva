@@ -12,7 +12,7 @@ import com.razz.eva.persistence.PersistenceException.ModelRecordConstraintViolat
 import com.razz.eva.persistence.PersistenceException.StaleRecordException
 import com.razz.eva.persistence.PersistenceException.UniqueModelRecordViolationException
 import com.razz.eva.persistence.TransactionManager
-import com.razz.eva.persistence.executor.QueryExecutor
+import com.razz.eva.persistence.executor.PipeliningQueryExecutor
 import com.razz.eva.persistence.executor.QueryExecutor.Companion.matchReturning
 import com.razz.eva.persistence.executor.QueryExecutor.Constraint
 import com.razz.eva.persistence.postgres.PgHelpers.PG_CONNECTION_UNAVAILABLE
@@ -68,7 +68,7 @@ class VertxQueryExecutor(
      * fires for it and it emitted no spans at all before. Pass a real instance to get them.
      */
     private val openTelemetry: OpenTelemetry = noop(),
-) : QueryExecutor {
+) : PipeliningQueryExecutor {
 
     override suspend fun <R : Record> executeSelect(
         dslContext: DSLContext,

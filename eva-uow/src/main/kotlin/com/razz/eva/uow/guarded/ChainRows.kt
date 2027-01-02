@@ -69,19 +69,14 @@ internal sealed interface SkipIdentity {
 /**
  * The unit of a chain of more than one unit that a failed write belongs to, whose `onFailure` answers it, or null when
  * no single unit owns it. A row's unique violation belongs to the unit the row was written for. A model's unique
- * violation belongs to the one unit whose row holds events for that model; under
- * [PersistOrder.Unspecified] the repositories write a batch per exact class and kind of change and name the batch's
- * first model, so it belongs to the one unit whose row holds events for any model of that batch.
+ * violation belongs to the one unit whose row holds events for that model.
  */
 internal fun <P : Principal<*>> ownerOf(ex: PersistenceException, write: ChainWrite<P>): Ran<P>? = when {
     ex is UniqueUowEventRecordViolationException -> write.ran.singleOrNull { it.rowId.uuidValue() == ex.uowId }
-    ex is UniqueModelRecordViolationException -> {
-        val batch = batchOf(ex.modelId, write.final, write.order)
-        write.ran.indices
-            .filter { unit -> write.rows[unit].modelEvents.any { it.modelId in batch } }
-            .singleOrNull()
-            ?.let { write.ran[it] }
-    }
+    ex is UniqueModelRecordViolationException -> write.ran.indices
+        .filter { unit -> write.rows[unit].modelEvents.any { it.modelId == ex.modelId } }
+        .singleOrNull()
+        ?.let { write.ran[it] }
     else -> null
 }
 
@@ -102,15 +97,5 @@ internal fun <P : Principal<*>> askedFor(
     else -> ownerOf(ex, write)?.takeIf { owner ->
         // a run drops no more units than the failed attempt listed; a dropped unit is kept before its block runs again
         owner.identity != null && dropped.size < listed
-    }
-}
-
-private fun batchOf(modelId: ModelId<*>, final: Changes<*>, order: PersistOrder): Set<ModelId<*>> {
-    val named = final.modelChangesToPersist.firstOrNull { it.id == modelId } ?: return setOf()
-    return when (order) {
-        PersistOrder.Unspecified -> final.modelChangesToPersist
-            .filter { it::class == named::class && it.model::class == named.model::class }
-            .mapTo(mutableSetOf()) { it.id }
-        PersistOrder.Registration, is PersistOrder.Custom -> setOf(modelId)
     }
 }

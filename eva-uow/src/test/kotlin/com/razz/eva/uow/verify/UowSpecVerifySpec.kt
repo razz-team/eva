@@ -489,20 +489,6 @@ class UowSpecVerifySpec : BehaviorSpec({
             }
         }
 
-        When("The unit of work promises no order") {
-            val unspecified = uow(PersistOrder.Unspecified, executionContext).tryPerform(TestPrincipal, DummyUow.Params)
-
-            Then("The spec checks the rows as registered") {
-                unspecified verifyInOrder {
-                    adds<CreatedTestModel> { param2 shouldBe 2 }
-                    adds<CreatedTestModel> { param2 shouldBe 1 }
-                    emits<TestModelCreated> { testModelId shouldBe second.id() }
-                    emits<TestModelCreated> { testModelId shouldBe first.id() }
-                    returnsEq("added")
-                }
-            }
-        }
-
         When("A parent in registration order composes it") {
             val parent = object : ComposableUnitOfWork<TestPrincipal, DummyUow.Params, String>(executionContext) {
                 override suspend fun tryPerform(principal: TestPrincipal, params: DummyUow.Params) = changes {

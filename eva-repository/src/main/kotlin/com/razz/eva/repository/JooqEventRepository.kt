@@ -11,6 +11,7 @@ import com.razz.eva.events.db.tables.records.ModelEventsRecord
 import com.razz.eva.events.db.tables.records.UowEventsRecord
 import com.razz.eva.persistence.PersistenceException
 import com.razz.eva.persistence.PersistenceException.UniqueUowEventRecordViolationException
+import com.razz.eva.persistence.executor.PipeliningQueryExecutor
 import com.razz.eva.persistence.executor.QueryExecutor
 import com.razz.eva.repository.Fake.FakeModelEvent
 import com.razz.eva.serialization.json.JsonFormat.json
@@ -24,8 +25,8 @@ import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import org.jooq.DSLContext
-import org.jooq.InsertQuery
-import org.jooq.Record
+import org.jooq.Insert
+import org.jooq.impl.DSL
 
 class JooqEventRepository(
     private val queryExecutor: QueryExecutor,
@@ -34,6 +35,8 @@ class JooqEventRepository(
     private val maxEventPayloadSize: Int = 1024 * 1024,
     private val maxParamsSize: Int = 1024 * 1024,
 ) : EventRepository {
+
+    internal val pipelines: Boolean = queryExecutor is PipeliningQueryExecutor
 
     override suspend fun warmup() {
         toUERecord(Fake.uowEvent)
@@ -115,22 +118,7 @@ class JooqEventRepository(
     }
 
     override suspend fun add(uowEvent: UowEvent) {
-        try {
-            insert(
-                dslContext.insertQuery(UOW_EVENTS).apply {
-                    setRecord(toUERecord(uowEvent))
-                },
-            )
-        } catch (ex: Exception) {
-            val uniqueConstraintName = queryExecutor.extractUniqueConstraintName(ex, UOW_EVENTS) ?: throw ex
-            throw UniqueUowEventRecordViolationException(
-                uowId = uowEvent.id.uuidValue(),
-                uowName = uowEvent.uowName.stringValue(),
-                idempotencyKey = uowEvent.idempotencyKey,
-                constraintName = uniqueConstraintName.name,
-            )
-        }
-
+        val uowEventR = toUERecord(uowEvent)
         val modelEventRs = uowEvent.modelEvents.map { (id, event) ->
             toMERecord(
                 uowEvent = uowEvent,
@@ -143,22 +131,36 @@ class JooqEventRepository(
                 }
             }
         }
-        if (modelEventRs.isNotEmpty()) {
-            insert(
-                dslContext.insertQuery(MODEL_EVENTS).apply {
-                    for (mer in modelEventRs) {
-                        addRecord(mer)
-                    }
-                },
+        try {
+            queryExecutor.executeQuery(
+                dslContext = dslContext,
+                jooqQuery = insertOf(uowEventR, modelEventRs),
+            )
+        } catch (ex: Exception) {
+            val uniqueConstraintName = queryExecutor.extractUniqueConstraintName(ex, UOW_EVENTS) ?: throw ex
+            throw UniqueUowEventRecordViolationException(
+                uowId = uowEvent.id.uuidValue(),
+                uowName = uowEvent.uowName.stringValue(),
+                idempotencyKey = uowEvent.idempotencyKey,
+                constraintName = uniqueConstraintName.name,
             )
         }
     }
 
-    private suspend fun <R : Record> insert(query: InsertQuery<R>) {
-        queryExecutor.executeQuery(
-            dslContext = dslContext,
-            jooqQuery = query,
-        )
+    // One statement, so one round trip. The main insert is the uow_events one, which Postgres 14 to 18 run before the
+    // one in the WITH clause, so inserted_at of a unit of work is never later than that of its model events. Postgres
+    // documents no order for the two, so a spec checks it.
+    private fun insertOf(
+        uowEventR: UowEventsRecord,
+        modelEventRs: List<ModelEventsRecord>,
+    ): Insert<UowEventsRecord> {
+        if (modelEventRs.isEmpty()) return dslContext.insertInto(UOW_EVENTS).set(uowEventR)
+        val modelEvents = modelEventRs.drop(1)
+            .fold(dslContext.insertInto(MODEL_EVENTS).set(modelEventRs.first())) { insert, modelEventR ->
+                insert.newRecord().set(modelEventR)
+            }
+            .returning(MODEL_EVENTS.ID)
+        return dslContext.with(MODEL_EVENTS_CTE).`as`(modelEvents).insertInto(UOW_EVENTS).set(uowEventR)
     }
 
     private fun ModelEvent<*>.payload(principal: Principal<*>): JsonObject {
@@ -194,5 +196,9 @@ class JooqEventRepository(
             }
         }
         return totalBytes
+    }
+
+    private companion object {
+        private val MODEL_EVENTS_CTE = DSL.name("inserted_model_events")
     }
 }

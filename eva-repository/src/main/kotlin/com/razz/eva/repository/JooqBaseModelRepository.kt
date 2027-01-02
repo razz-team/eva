@@ -61,13 +61,6 @@ abstract class JooqBaseModelRepository<ID, MID, M, ME, R>(
         return fromRecord(record) as ME
     }
 
-    override suspend fun <ME : M> add(context: TransactionalContext, models: List<ME>): List<ME> {
-        return persistRecords(context, models).map {
-            @Suppress("UNCHECKED_CAST")
-            fromRecord(it) as ME
-        }
-    }
-
     /**
      * This method meant to be used only by
      * [com.razz.eva.uow.ModelPersisting#update]
@@ -79,13 +72,6 @@ abstract class JooqBaseModelRepository<ID, MID, M, ME, R>(
         val record = updateRecord(context, model)
         @Suppress("UNCHECKED_CAST")
         return fromRecord(record) as ME
-    }
-
-    override suspend fun <ME : M> update(context: TransactionalContext, models: List<ME>): List<ME> {
-        return updateRecords(context, models).map {
-            @Suppress("UNCHECKED_CAST")
-            fromRecord(it) as ME
-        }
     }
 
     override suspend fun <ME : M> touch(context: TransactionalContext, model: ME): ME {

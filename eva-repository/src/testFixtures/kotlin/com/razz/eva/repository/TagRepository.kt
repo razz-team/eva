@@ -8,7 +8,7 @@ import org.jooq.DSLContext
 import java.util.UUID
 import com.razz.eva.test.schema.tables.Tag as TagTable
 
-class TagRepository(
+open class TagRepository(
     private val qe: QueryExecutor,
     private val dsl: DSLContext,
 ) : JooqKeyDeletableEntityRepository<Tag, Tag.Key, TagRecord>(qe, dsl, TagTable.TAG) {

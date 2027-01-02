@@ -13,7 +13,7 @@ import com.razz.eva.test.schema.tables.records.EmployeesRecord
 import org.jooq.DSLContext
 import java.util.UUID
 
-class EmployeeRepository(
+open class EmployeeRepository(
     queryExecutor: QueryExecutor,
     dslContext: DSLContext
 ) : JooqBaseModelRepository<UUID, EmployeeId, Employee, EmployeeEvent, EmployeesRecord>(

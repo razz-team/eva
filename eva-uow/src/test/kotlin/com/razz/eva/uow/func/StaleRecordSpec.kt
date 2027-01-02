@@ -13,7 +13,6 @@ import com.razz.eva.uow.TestPrincipal
 import io.kotest.assertions.throwables.shouldThrow
 import io.kotest.core.spec.IsolationMode.InstancePerLeaf
 import io.kotest.matchers.shouldBe
-import kotlin.random.Random.Default.nextInt
 import java.util.UUID.randomUUID
 
 class StaleRecordSpec : PersistenceBaseSpec({
@@ -27,7 +26,7 @@ class StaleRecordSpec : PersistenceBaseSpec({
     Given("Models exist") {
         val department = writableRepository.add(
             newDepartment(
-                name = "stale_dep${nextInt(100)}",
+                name = "stale_dep${randomUUID()}",
                 boss = EmployeeId(randomUUID()),
                 headcount = 1,
                 ration = SHAKSHOUKA,
@@ -37,9 +36,9 @@ class StaleRecordSpec : PersistenceBaseSpec({
         And("Model will be updated before uow transaction is completed") {
             val employeeOutOfUow = mutating {
                 newEmployee(
-                    name = Name("Igor", "Dmitri${nextInt(100)}"),
+                    name = Name("Igor", "Dmitri${randomUUID()}"),
                     departmentId = department.id(),
-                    email = "igor.dmitri${nextInt(100)}@razz.com",
+                    email = "igor.dmitri${randomUUID()}@razz.com",
                     ration = SHAKSHOUKA,
                 )
             }

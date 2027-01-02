@@ -6,9 +6,7 @@ import com.razz.eva.repository.ModelRepository
 import com.razz.eva.repository.TransactionalContext
 import com.razz.eva.uow.ExecutionStep.ModelAdded
 import com.razz.eva.uow.ExecutionStep.ModelUpdated
-import com.razz.eva.uow.ExecutionStep.ModelsAdded
 import com.razz.eva.uow.ExecutionStep.ModelTouched
-import com.razz.eva.uow.ExecutionStep.ModelsUpdated
 
 class SpyModelRepo(
     private val history: MutableList<ExecutionStep>
@@ -30,28 +28,12 @@ class SpyModelRepo(
         return model
     }
 
-    override suspend fun <ME : Model<ModelId<Comparable<Any>>, *>> add(
-        context: TransactionalContext,
-        models: List<ME>
-    ): List<ME> {
-        history.add(ModelsAdded(context, models))
-        return models
-    }
-
     override suspend fun <ME : Model<ModelId<Comparable<Any>>, *>> update(
         context: TransactionalContext,
         model: ME
     ): ME {
         history.add(ModelUpdated(context, model))
         return model
-    }
-
-    override suspend fun <ME : Model<ModelId<Comparable<Any>>, *>> update(
-        context: TransactionalContext,
-        models: List<ME>
-    ): List<ME> {
-        history.add(ModelsUpdated(context, models))
-        return models
     }
 
     override suspend fun <ME : Model<ModelId<Comparable<Any>>, *>> touch(

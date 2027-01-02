@@ -105,117 +105,114 @@ class JooqEventRepositorySpec : BehaviorSpec({
                     eventRepo.add(uowEvent)
                 }
 
-                Then("Query executor should receive one uow event and two model events") {
+                Then("Query executor should receive one statement with the uow event and its three model events") {
+                    val modelEvents = dslContext.insertInto(MODEL_EVENTS)
+                        .set(
+                            uowEvent.modelEvents[0].let { (key, value) ->
+                                ModelEventsRecord().apply {
+                                    this.id = key.uuidValue()
+                                    this.uowId = uowEvent.id.uuidValue()
+                                    this.modelId = value.modelId.id.toString()
+                                    this.name = value.eventName()
+                                    this.modelName = value.modelName
+                                    this.occurredAt = now
+                                    this.payload = json.parseToJsonElement("""
+                                            {
+                                                "principalId":"THIS_IS_SINGLETON",
+                                                "principalName":"TEST_PRINCIPAL",
+                                                "principalContext": {
+                                                  "AGENT":"Mozilla/5.0 (X11; Linux x86_64)"
+                                                },
+                                                "name":"PoContrE",
+                                                "headcount":1337,
+                                                "ration":"SHAKSHOUKA"
+                                            }
+                                        """).toString()
+                                    this.tracingContext = """
+                                        {"traceparent":"00-$traceId-$spanId-$traceFlags"}
+                                    """.trimIndent()
+                                }
+                            },
+                        )
+                        .newRecord()
+                        .set(
+                            uowEvent.modelEvents[1].let { (key, value) ->
+                                ModelEventsRecord().apply {
+                                    this.id = key.uuidValue()
+                                    this.uowId = uowEvent.id.uuidValue()
+                                    this.modelId = value.modelId.id.toString()
+                                    this.name = value.eventName()
+                                    this.modelName = value.modelName
+                                    this.occurredAt = now
+                                    this.payload = json.parseToJsonElement("""
+                                            {
+                                                "employeeId":"${empId.id}",
+                                                "name":{"first":"rabotyaga","last":"#1"},
+                                                "departmentId":"${depId.id}",
+                                                "email":"rabotyaga1@top_pocontre.eu",
+                                                "ration":"SHAKSHOUKA"
+                                            }
+                                        """).toString()
+                                    this.tracingContext = """
+                                        {"traceparent":"00-$traceId-$spanId-$traceFlags"}
+                                    """.trimIndent()
+                                }
+                            },
+                        )
+                        .newRecord()
+                        .set(
+                            uowEvent.modelEvents[2].let { (key, value) ->
+                                ModelEventsRecord().apply {
+                                    this.id = key.uuidValue()
+                                    this.uowId = uowEvent.id.uuidValue()
+                                    this.modelId = value.modelId.id.toString()
+                                    this.name = value.eventName()
+                                    this.modelName = value.modelName
+                                    this.occurredAt = now
+                                    this.payload = json.parseToJsonElement("""
+                                            {
+                                                "principalId":"ANOTHER_ID",
+                                                "principalName":"TEST_PRINCIPAL",
+                                                "principalContext": {
+                                                  "AGENT":"Mozilla/5.0 (X11; Linux x86_64)"
+                                                },
+                                                "oldEmail":"old@email.com",
+                                                "newEmail":"new@email.com"
+                                            }
+                                        """).toString()
+                                    this.tracingContext = """
+                                        {"traceparent":"00-$traceId-$spanId-$traceFlags"}
+                                    """.trimIndent()
+                                }
+                            },
+                        )
+                        .returning(MODEL_EVENTS.ID)
                     queryExecutor.executionHistory shouldBe listOf(
                         QueryExecuted(
                             dslContext,
-                            dslContext.insertQuery(UOW_EVENTS)
-                                .also {
-                                    it.setRecord(
-                                        UowEventsRecord().apply {
-                                            this.id = uowEvent.id.uuidValue()
-                                            this.name = uowEvent.uowName.toString()
-                                            this.idempotencyKey = uowEvent.idempotencyKey?.stringValue()
-                                            this.principalName = "TEST_PRINCIPAL"
-                                            this.principalId = "THIS_IS_SINGLETON"
-                                            this.occurredAt = now
-                                            this.modelEvents = uowEvent
-                                                .modelEvents.map { (id, _) -> id.uuidValue() }.toTypedArray()
-                                            this.params = parseToJsonElement(
-                                                """
-                                                {
-                                                    "id":1,
-                                                    "name":"Nik",
-                                                    "idempotencyKey":"${uowEvent.idempotencyKey?.stringValue()}"
-                                                }
-                                                """,
-                                            ).toString()
-                                        },
-                                    )
-                                },
-                        ),
-                        QueryExecuted(
-                            dslContext,
-                            dslContext.insertQuery(MODEL_EVENTS)
-                                .also {
-                                    it.addRecord(
-                                        uowEvent.modelEvents[0].let { (key, value) ->
-                                            ModelEventsRecord().apply {
-                                                this.id = key.uuidValue()
-                                                this.uowId = uowEvent.id.uuidValue()
-                                                this.modelId = value.modelId.id.toString()
-                                                this.name = value.eventName()
-                                                this.modelName = value.modelName
-                                                this.occurredAt = now
-                                                this.payload = json.parseToJsonElement("""
-                                                        {
-                                                            "principalId":"THIS_IS_SINGLETON",
-                                                            "principalName":"TEST_PRINCIPAL",
-                                                            "principalContext": {
-                                                              "AGENT":"Mozilla/5.0 (X11; Linux x86_64)"
-                                                            },
-                                                            "name":"PoContrE",
-                                                            "headcount":1337,
-                                                            "ration":"SHAKSHOUKA"
-                                                        }
-                                                    """).toString()
-                                                this.tracingContext = """
-                                                    {"traceparent":"00-$traceId-$spanId-$traceFlags"}
-                                                """.trimIndent()
+                            dslContext.with("inserted_model_events").`as`(modelEvents)
+                                .insertInto(UOW_EVENTS)
+                                .set(
+                                    UowEventsRecord().apply {
+                                        this.id = uowEvent.id.uuidValue()
+                                        this.name = uowEvent.uowName.toString()
+                                        this.idempotencyKey = uowEvent.idempotencyKey?.stringValue()
+                                        this.principalName = "TEST_PRINCIPAL"
+                                        this.principalId = "THIS_IS_SINGLETON"
+                                        this.occurredAt = now
+                                        this.modelEvents = uowEvent
+                                            .modelEvents.map { (id, _) -> id.uuidValue() }.toTypedArray()
+                                        this.params = parseToJsonElement(
+                                            """
+                                            {
+                                                "id":1,
+                                                "name":"Nik",
+                                                "idempotencyKey":"${uowEvent.idempotencyKey?.stringValue()}"
                                             }
-                                        },
-                                    )
-                                    it.addRecord(
-                                        uowEvent.modelEvents[1].let { (key, value) ->
-                                            ModelEventsRecord().apply {
-                                                this.id = key.uuidValue()
-                                                this.uowId = uowEvent.id.uuidValue()
-                                                this.modelId = value.modelId.id.toString()
-                                                this.name = value.eventName()
-                                                this.modelName = value.modelName
-                                                this.occurredAt = now
-                                                this.payload = json.parseToJsonElement("""
-                                                        {
-                                                            "employeeId":"${empId.id}",
-                                                            "name":{"first":"rabotyaga","last":"#1"},
-                                                            "departmentId":"${depId.id}",
-                                                            "email":"rabotyaga1@top_pocontre.eu",
-                                                            "ration":"SHAKSHOUKA"
-                                                        }
-                                                    """).toString()
-                                                this.tracingContext = """
-                                                    {"traceparent":"00-$traceId-$spanId-$traceFlags"}
-                                                """.trimIndent()
-                                            }
-                                        },
-                                    )
-                                    it.addRecord(
-                                        uowEvent.modelEvents[2].let { (key, value) ->
-                                            ModelEventsRecord().apply {
-                                                this.id = key.uuidValue()
-                                                this.uowId = uowEvent.id.uuidValue()
-                                                this.modelId = value.modelId.id.toString()
-                                                this.name = value.eventName()
-                                                this.modelName = value.modelName
-                                                this.occurredAt = now
-                                                this.payload = json.parseToJsonElement("""
-                                                        {
-                                                            "principalId":"ANOTHER_ID",
-                                                            "principalName":"TEST_PRINCIPAL",
-                                                            "principalContext": {
-                                                              "AGENT":"Mozilla/5.0 (X11; Linux x86_64)"
-                                                            },
-                                                            "oldEmail":"old@email.com",
-                                                            "newEmail":"new@email.com"
-                                                        }
-                                                    """).toString()
-                                                this.tracingContext = """
-                                                    {"traceparent":"00-$traceId-$spanId-$traceFlags"}
-                                                """.trimIndent()
-                                            }
-                                        },
-                                    )
-                                },
+                                            """,
+                                        ).toString()
+                                    },
+                                ),
                         ),
                     )
                 }
